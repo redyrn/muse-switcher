@@ -134,7 +134,7 @@ fn decrypt_backup_envelope(env: &Value, passphrase: &str) -> Result<Value, Strin
   let plain = cipher
     .decrypt(Nonce::from_slice(&iv), combined.as_ref())
     .map_err(|_| "Kata sandi salah atau file backup rusak")?;
-  serde_json::from_slice::<Value>(&plain).map_err(|_| "Isi backup tidak bisa dibaca")
+  serde_json::from_slice::<Value>(&plain).map_err(|_| "Isi backup tidak bisa dibaca".to_string())
 }
 
 fn parse_payload(payload: &Value, source: &str) -> Result<ImportResult, String> {
@@ -297,7 +297,7 @@ fn open_muse_impl(app: AppHandle) -> Result<(), String> {
     MUSE_WEBVIEW_LABEL,
     tauri::WebviewUrl::External(url),
   )
-  .focused(true);
+  .focus();
   window
     .add_child(builder, pos, size)
     .map_err(|e| format!("Gagal membuka Muse di dalam aplikasi: {e}"))?;
@@ -314,7 +314,7 @@ fn open_muse_impl(app: AppHandle) -> Result<(), String> {
   let url = url::Url::parse("https://muse.ai/").expect("static url");
   tauri::WebviewWindowBuilder::new(&app, MUSE_WEBVIEW_LABEL, tauri::WebviewUrl::External(url))
     .title("Muse")
-    .focused(true)
+    .focus()
     .build()
     .map_err(|e| format!("Gagal membuka Muse di dalam aplikasi: {e}"))?;
   Ok(())
