@@ -116,17 +116,16 @@ jobs:
       # cannot run on the x86_64 emulator), install it, launch the app, and
       # assert the process stays alive with no fatal crash in logcat.
       # Screenshot is uploaded as artifact for visual verification.
-      - name: Build x86_64 debug APK for emulator
-        working-directory: android
-        run: npx --yes @tauri-apps/cli@2 android build --apk --debug --target x86_64 --features test-import
-
-      # Synthetic backup (150k PBKDF2 iterations, same as Windows) for the
-      # emulator import-flow test. Synthetic data + passphrase only.
       - name: Generate synthetic backup for emulator import test
         run: |
           cargo run -q --manifest-path android/backup-core/Cargo.toml --example make_synthetic_backup -- synthetic-backup.musebackup kata-sandi-uji-emulator
           printf 'kata-sandi-uji-emulator' > synthetic-passphrase.txt
+          python3 -c "import json; c=open('synthetic-backup.musebackup').read(); open('android/src/test-import-data.js','w').write('window.__MUSE_TEST_IMPORT__ = '+json.dumps({'content':c,'passphrase':'kata-sandi-uji-emulator'})+';')"
           ls -lh synthetic-backup.musebackup
+
+      - name: Build x86_64 debug APK for emulator
+        working-directory: android
+        run: npx --yes @tauri-apps/cli@2 android build --apk --debug --target x86_64 --features test-import
 
       - name: Enable KVM for emulator
         run: |
@@ -168,6 +167,10 @@ jobs:
       #   ANDROID_KEYSTORE_PASSWORD keystore password
       #   ANDROID_KEY_ALIAS         key alias inside the keystore
       #   ANDROID_KEY_PASSWORD      key password
+      - name: Remove embedded test import before release build
+        if: always()
+        run: printf 'window.__MUSE_TEST_IMPORT__ = null;\n' > android/src/test-import-data.js
+
       - name: Configure release signing (if secrets present)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
