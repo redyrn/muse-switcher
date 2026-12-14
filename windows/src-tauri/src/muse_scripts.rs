@@ -1011,9 +1011,31 @@ pub const FOREGROUND_RESUME_REFLOW_JS: &str = r####"  (() => {
 
 pub const WAKE_GROUP_WEBVIEW_JS: &str = r####"  (() => {
     try {
+      // A hidden WebView2 view reports document.hidden=true and muse.ai
+      // keeps its agent suspended; synthetic events alone never reconnect
+      // it (field-verified 2026-12-14). The host now really show()s the
+      // view offscreen, and here we additionally spoof visibility so page
+      // code that gates reconnect timers on document.hidden also wakes.
+      // The original descriptors are kept so the readiness probe can still
+      // read the REAL visibility and not be fooled by this spoof.
+      try {
+        if (!window.__museOrigVisibility) {
+          const proto = Object.getPrototypeOf(document);
+          window.__museOrigVisibility = {
+            hidden: Object.getOwnPropertyDescriptor(proto, 'hidden')
+              || Object.getOwnPropertyDescriptor(Document.prototype, 'hidden') || null,
+            visibilityState: Object.getOwnPropertyDescriptor(proto, 'visibilityState')
+              || Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState') || null,
+          };
+        }
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+        window.__museVisibilitySpoofed = true;
+      } catch (_) { /* defineProperty refused: real show() still applies */ }
       window.dispatchEvent(new Event('focus'));
       document.dispatchEvent(new Event('visibilitychange'));
       window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      window.dispatchEvent(new Event('online'));
       const txt = (document.body && document.body.innerText) || '';
       const connecting = /(?:正在连接|连接中|正在预热|预热中|Connecting|Reconnecting|Warming\s*up|离线|重连中)/i.test(txt.slice(0, 600));
       return JSON.stringify({ connecting });
@@ -1023,13 +1045,40 @@ pub const WAKE_GROUP_WEBVIEW_JS: &str = r####"  (() => {
   })();"####;
 
 /// Auto Connected readiness probe: classifies the account page without sending
-/// anything. Returns JSON { status, composerEnabled, statusText } where status is
-/// cold | loading | warming | ready | working | needs_auth | error.
-/// Warming up / Connecting / Reconnecting / disconnected text never reads as ready;
-/// ready requires a usable composer and no warming/connecting indicator.
+/// anything. Returns JSON { status, composerEnabled, statusText, hidden,
+/// netRecent } where status is cold | loading | warming | ready | working |
+/// needs_auth | error. Warming up / Connecting / Reconnecting / disconnected
+/// text never reads as ready. Ready requires a usable composer, no
+/// warming/connecting indicator, AND proof the agent connection is live:
+/// the page is really visible (read through the pre-spoof descriptor, since
+/// the wake script spoofs document.hidden) or there is recent network
+/// activity via __museNet. A hidden page with an enabled composer and
+/// "Idle" text but no network activity is a stale, disconnected agent
+/// (field-verified 2026-12-14) and reads as warming, never ready; "Idle"
+/// only means ready when the page is visible or the network is live.
 pub const AUTO_CONNECTED_PROBE_JS: &str = r####"  (() => {
+    let realHidden = false;
+    let netRecent = false;
     const out = (status, composerEnabled, statusText) =>
-      JSON.stringify({ status, composerEnabled: Boolean(composerEnabled), statusText: statusText || '' });
+      JSON.stringify({ status, composerEnabled: Boolean(composerEnabled), statusText: statusText || '', hidden: realHidden, netRecent });
+    try {
+      const orig = window.__museOrigVisibility;
+      if (orig && orig.hidden && typeof orig.hidden.get === 'function') {
+        realHidden = Boolean(orig.hidden.get.call(document));
+      } else if (orig && orig.visibilityState && typeof orig.visibilityState.get === 'function') {
+        realHidden = orig.visibilityState.get.call(document) === 'hidden';
+      } else {
+        realHidden = Boolean(document.hidden) || document.visibilityState === 'hidden';
+      }
+    } catch (_) { realHidden = false; }
+    try {
+      const net = window.__museNet;
+      if (net) {
+        const cutoff = Date.now() - 90000;
+        netRecent = (net.wsLastAt || 0) > cutoff || (net.esLastAt || 0) > cutoff
+          || (Array.isArray(net.entries) && net.entries.some((e) => e && ((e.updatedAt || 0) > cutoff || (e.isStream && !e.done))));
+      }
+    } catch (_) { netRecent = false; }
     try {
       const isVis = (el, minW = 16, minH = 12) => {
         if (!el || !el.isConnected) return false;
@@ -1111,8 +1160,15 @@ pub const AUTO_CONNECTED_PROBE_JS: &str = r####"  (() => {
 
       if (document.readyState === 'loading') return out('loading', composerEnabled, statusText);
       if (!composerEnabled) return out('loading', false, statusText);
-      // Composer usable and no warming/connecting/working indicator: the agent is
-      // idle-connected and can accept a group message.
+      if (realHidden && !netRecent) {
+        // Stale hidden page: composer + "Idle" text survive disconnection,
+        // so this must not read ready. The host wake-shows the view
+        // offscreen; once it reconnects the page turns visible or network
+        // activity resumes and a later probe reads ready.
+        return out('warming', true, (statusText || 'Idle') + ' (hidden)');
+      }
+      // Composer usable, no warming/connecting/working indicator, and the
+      // connection is provably live: idle-connected, can accept a message.
       return out('ready', true, statusText || 'Idle');
     } catch (err) {
       return out('error', false, String(err && (err.message || err)).slice(0, 120));
@@ -3800,3 +3856,25 @@ pub const SCAN_SCHEDULED_TASKS_JS: &str = r####"(() => {
     return JSON.stringify({ ok: false, tasks: [], error: String(err && (err.message || err)) });
   }
 })();"####;
+
+#[cfg(test)]
+mod auto_connected_wake_tests {
+  use super::{AUTO_CONNECTED_PROBE_JS, WAKE_GROUP_WEBVIEW_JS};
+
+  #[test]
+  fn wake_spoofs_visibility_but_keeps_original_descriptors() {
+    assert!(WAKE_GROUP_WEBVIEW_JS.contains("__museOrigVisibility"));
+    assert!(WAKE_GROUP_WEBVIEW_JS.contains("defineProperty(document, 'hidden'"));
+    assert!(WAKE_GROUP_WEBVIEW_JS.contains("defineProperty(document, 'visibilityState'"));
+    assert!(WAKE_GROUP_WEBVIEW_JS.contains("new Event('online')"));
+  }
+
+  #[test]
+  fn probe_never_reads_hidden_stale_page_as_ready() {
+    // Real visibility is read through the pre-spoof descriptor, and a
+    // hidden page without recent network activity reads as warming.
+    assert!(AUTO_CONNECTED_PROBE_JS.contains("orig.hidden.get.call(document)"));
+    assert!(AUTO_CONNECTED_PROBE_JS.contains("realHidden && !netRecent"));
+    assert!(AUTO_CONNECTED_PROBE_JS.contains("__museNet"));
+  }
+}

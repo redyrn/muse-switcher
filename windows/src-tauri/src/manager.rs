@@ -70,6 +70,10 @@ struct InnerState {
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
   auto_connected_states: HashMap<String, AutoConnectedAccountState>,
+  /// Accounts temporarily shown offscreen so a hidden WebView2 view really
+  /// wakes its agent (group dispatch wait). Guarded accounts are wake-shown
+  /// continuously via settings instead; see apply_layout_locked.
+  wake_shown_account_ids: HashSet<String>,
   syncing_account_ids: HashSet<String>,
   typed_email_hints: HashMap<String, String>,
   busy_members: HashSet<String>,
@@ -126,6 +130,7 @@ impl AppManager {
         account_errors: HashMap::new(),
         account_bot_states: HashMap::new(),
         auto_connected_states: HashMap::new(),
+        wake_shown_account_ids: HashSet::new(),
         syncing_account_ids: HashSet::new(),
         typed_email_hints: HashMap::new(),
         busy_members: HashSet::new(),
@@ -337,13 +342,30 @@ impl AppManager {
         }
       } else {
         entry.is_foreground = false;
-        let _ = wv.hide();
         let is_group_working = st.busy_members.contains(&format!("muse:{acc_id}"));
         let is_guarded = st.store.settings.auto_connected.guards(acc_id);
-        if is_guarded {
+        let wake_shown = is_guarded || st.wake_shown_account_ids.contains(acc_id);
+        if wake_shown {
+          // Field-verified 2026-12-14: a hide()n WebView2 view keeps
+          // document.hidden=true, so muse.ai leaves its agent idle and
+          // synthetic focus/visibility events do not reconnect it; only a
+          // real show() does. Keep guarded / dispatch-waiting views shown at
+          // full stage size but positioned offscreen: the page believes it
+          // is visible and stays connected, while the user's foreground
+          // account, split panes, and modal state are untouched and nothing
+          // flickers. Multiple wake-shown views share the same offscreen
+          // bounds, so they never fight over layout.
+          let _ = wv.set_bounds(tauri::Rect {
+            position: LogicalPosition::new(-(stage_w + 200.0), pane_top).into(),
+            size: LogicalSize::new(stage_w, stage_h).into(),
+          });
+          let _ = wv.show();
           let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
-        } else if !is_group_working && st.store.settings.pause_background_connections {
-          let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(true);");
+        } else {
+          let _ = wv.hide();
+          if !is_group_working && st.store.settings.pause_background_connections {
+            let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(true);");
+          }
         }
       }
     }
@@ -1087,9 +1109,16 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
       self.record_auto_connected_state(app, state.clone()).await;
       return state;
     };
+    // Really show the view (offscreen) before probing: guarded accounts and
+    // dispatch-waiting members are wake-shown by apply_layout_locked, so the
+    // page can reconnect instead of reporting a stale hidden "ready".
+    {
+      let mut st = self.inner.lock().await;
+      Self::apply_layout_locked(app, &mut st);
+    }
     let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
     let _ = Self::eval_json(&wv, muse_scripts::WAKE_GROUP_WEBVIEW_JS).await;
-    tokio::time::sleep(Duration::from_millis(380)).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
     match Self::eval_json(&wv, muse_scripts::AUTO_CONNECTED_PROBE_JS).await {
       Some(v) => {
         state.status = v
@@ -1136,6 +1165,32 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
   /// visibly queued_warming; on timeout it fails for manual retry and is never
   /// silently rerouted. Nothing is sent by this gate itself.
   async fn wait_for_agent_ready(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    msg_id: &str,
+    account_id: &str,
+  ) -> Result<(), (String, String)> {
+    // Keep this member wake-shown offscreen for the whole wait so its agent
+    // genuinely reconnects; removed on every exit below, after which
+    // apply_layout_locked restores the normal hidden/foreground layout.
+    {
+      let mut st = self.inner.lock().await;
+      st.wake_shown_account_ids.insert(account_id.to_string());
+      Self::apply_layout_locked(app, &mut st);
+    }
+    let result = self
+      .wait_for_agent_ready_inner(app, group_id, msg_id, account_id)
+      .await;
+    {
+      let mut st = self.inner.lock().await;
+      st.wake_shown_account_ids.remove(account_id);
+      Self::apply_layout_locked(app, &mut st);
+    }
+    result
+  }
+
+  async fn wait_for_agent_ready_inner(
     self: &Arc<Self>,
     app: &AppHandle,
     group_id: &str,
@@ -2811,6 +2866,9 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
               st.store.accounts.iter().map(|a| a.id.clone()).collect();
             st.store.settings.auto_connected = next.normalized(&known_ids);
           }
+          // Guard selection takes effect immediately: newly guarded views
+          // wake-show offscreen, unguarded ones return to hidden.
+          Self::apply_layout_locked(app, &mut st);
         }
         self.sync_plugins_to_all(app).await;
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
