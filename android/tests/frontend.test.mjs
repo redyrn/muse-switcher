@@ -15,6 +15,10 @@ const mainJs = readFileSync(join(root, 'src/main.js'), 'utf8');
 const libRs = readFileSync(join(root, 'src-tauri/src/lib.rs'), 'utf8');
 const capabilities = readFileSync(join(root, 'src-tauri/capabilities/default.json'), 'utf8');
 const cargoToml = readFileSync(join(root, 'src-tauri/Cargo.toml'), 'utf8');
+const pluginKt = readFileSync(join(root, 'plugins/backup-picker/android/src/main/java/id/redy/museswitcher/backuppicker/BackupPickerPlugin.kt'), 'utf8');
+const pluginManifest = readFileSync(join(root, 'plugins/backup-picker/android/src/main/AndroidManifest.xml'), 'utf8');
+const pluginRs = readFileSync(join(root, 'plugins/backup-picker/src/lib.rs'), 'utf8');
+const workflow = readFileSync(join(root, '../.github/workflows/build-android.yml'), 'utf8');
 const tauriConf = readFileSync(join(root, 'src-tauri/tauri.conf.json'), 'utf8');
 
 test('file picker accepts any file type (system file manager appears)', () => {
@@ -61,36 +65,52 @@ test('frontend test import reuses real runImport path', () => {
   assert.match(mainJs, /state = loaded;\s*\n\s*render\(\);\s*\n\s*checkTestImport\(\);/);
 });
 
-// Native file picker: Android WebView ignores <input type=file> taps
-// (Realme 8 Pro field video), so in-app picking must go through the
-// dialog plugin; web preview keeps the plain input fallback.
-// v0.1.2 regression: Rust-side app.dialog().pick_file() is
-// non-contextual and its errors are swallowed to None upstream, so the
-// tap was silently dead. The JS plugin command path is contextual
-// (launches from this webview's Activity) and rejects on error.
-test('native backup picker uses contextual JS dialog command, web fallback kept', () => {
-  assert.match(libRs, /tauri_plugin_dialog::init\(\)/);
-  assert.match(libRs, /tauri_plugin_fs::init\(\)/);
-  assert.match(libRs, /async fn read_backup_file/);
-  assert.match(libRs, /read_to_string\(file_path\)/);
-  assert.doesNotMatch(libRs, /app\.dialog()/);
-  assert.match(capabilities, /"dialog:allow-open"/);
-  assert.match(capabilities, /"allow-read-backup-file"/);
+// Native file picker: Android WebView ignores <input type=file> taps and
+// tauri-plugin-dialog (ACTION_GET_CONTENT, errors swallowed to None)
+// stayed dead on the Realme 8 Pro through v0.1.3. Custom Kotlin plugin:
+// storage runtime permission first (Redy's explicit request), then SAF
+// ACTION_OPEN_DOCUMENT launched contextually, content read immediately.
+test('native backup picker uses custom SAF plugin, web fallback kept', () => {
+  assert.match(libRs, /tauri_plugin_backup_picker::init\(\)/);
+  assert.doesNotMatch(libRs, /tauri_plugin_dialog|tauri_plugin_fs/);
+  assert.match(capabilities, /"backup-picker:allow-pick-backup-file"/);
+  assert.doesNotMatch(capabilities, /dialog:allow-open/);
   const picker = mainJs.slice(mainJs.indexOf('function pickBackupNative'));
-  assert.match(picker, /invoke\('plugin:dialog\|open'/);
-  assert.match(picker, /pickerMode: 'document'/);
-  assert.match(picker, /invoke\('read_backup_file'/);
+  assert.match(picker, /invoke\('plugin:backup-picker\|pick_backup_file'\)/);
   assert.match(picker, /backupContentCache = picked\.content/);
-  // Only intercept the label inside Tauri; browser preview uses input.
   assert.match(mainJs, /if \(!tauriInvoke\) return; \/\/ web preview/);
   assert.match(html, /class="file-picker" for="backupFile"/);
+  // Contextual launch from the tapped webview's Activity.
+  assert.match(pluginRs, /run_mobile_plugin_with_webview_async/);
+  assert.match(pluginRs, /register_android_plugin/);
+});
+
+test('storage permission declared, requested before picker, denial still picks', () => {
+  assert.match(pluginManifest, /READ_EXTERNAL_STORAGE/);
+  assert.match(pluginManifest, /maxSdkVersion="32"/);
+  assert.match(pluginKt, /Permission\(strings = \[Manifest\.permission\.READ_EXTERNAL_STORAGE\], alias = "storage"\)/);
+  assert.match(pluginKt, /requestPermissionForAliases\(arrayOf\("storage"\)/);
+  assert.match(pluginKt, /SDK_INT <= 32/);
+  assert.match(pluginKt, /"not-required"/);
+  // Denied still launches SAF picker; result reports the denial.
+  const cb = pluginKt.slice(pluginKt.indexOf('fun storagePermissionResult'));
+  assert.match(cb, /"denied"/);
+  assert.match(cb, /launchPicker\(invoke\)/);
+  assert.match(pluginKt, /ACTION_OPEN_DOCUMENT/);
+  assert.doesNotMatch(pluginKt, /Intent\(Intent\.ACTION_GET_CONTENT\)/);
+  assert.match(pluginKt, /openInputStream/);
+  // Frontend explains denial in Indonesian.
+  assert.match(mainJs, /Izin penyimpanan ditolak/);
+  // CI gate proves the permission merged into the APK.
+  assert.match(workflow, /Verify storage permission in APK/);
+  assert.match(workflow, /READ_EXTERNAL_STORAGE/);
 });
 
 // v0.1.2 field failure was silent: no toast, no picker, guard stuck.
 // Every tap must show diagnostics and the guard must always reset.
 test('picker tap always gives visible diagnostics and cannot stick', () => {
   const picker = mainJs.slice(mainJs.indexOf('function pickBackupNative'));
-  assert.match(picker, /showToast\('Membuka pemilih file…'\)/);
+  assert.match(picker, /showToast\('Meminta izin penyimpanan…'\)/);
   assert.match(picker, /Tidak ada file dipilih/);
   assert.match(picker, /180000/);
   assert.match(picker, /pickingBackup = false/);

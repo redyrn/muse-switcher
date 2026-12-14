@@ -25,3 +25,6 @@ synthetic-passphrase.txt
 emulator-screenshot.png
 emulator-import-screenshot.png
 ui-dump.xml
+
+android/plugins/backup-picker/target/
+android/plugins/backup-picker/Cargo.lock

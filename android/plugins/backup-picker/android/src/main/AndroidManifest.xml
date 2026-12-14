@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Storage permission requested at runtime before the picker on
+         Android 12 and below (Redy's explicit request). maxSdkVersion=32:
+         on Android 13+ this permission no longer exists for documents;
+         the SAF picker grants per-file access instead. Library manifest
+         merges into the app manifest at build time. -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+</manifest>

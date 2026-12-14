@@ -2,7 +2,6 @@ const APP_COMMANDS: &[&str] = &[
   "load_state",
   "save_state",
   "import_backup",
-  "read_backup_file",
   "open_muse",
   "close_muse",
 ];

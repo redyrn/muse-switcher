@@ -1,6 +1,6 @@
 'use strict';
 
-/* Muse Switcher Android — frontend prototipe v0.1.3 (vanilla JS).
+/* Muse Switcher Android — frontend prototipe v0.1.4 (vanilla JS).
  *
  * Contract with the Rust backend (Tauri 2):
  *   invoke('load_state')                        -> string | null (JSON)
@@ -10,10 +10,11 @@
  *          groups: [{ id, name, memberCount }],
  *          cookieAccountCount: number, source: string }
  *     or throws an error string.
- *   invoke('plugin:dialog|open', { options }) -> path string | null
- *     (native SAF picker; Android WebView ignores <input type=file>
- *     taps, and the Rust-side pick_file path was dead on Realme 8 Pro)
- *   invoke('read_backup_file', { path }) -> { name, content }
+ *   invoke('plugin:backup-picker|pick_backup_file')
+ *     -> { name, content, permission, cancelled }
+ *     (custom Kotlin plugin: storage permission request + SAF
+ *     ACTION_OPEN_DOCUMENT; Android WebView ignores <input type=file>
+ *     taps and tauri-plugin-dialog stayed dead on Realme 8 Pro)
  *   invoke('open_muse')  -> opens muse.ai child webview below the top 64px
  *   invoke('close_muse') -> closes it
  *
@@ -661,15 +662,12 @@
     function pickBackupNative() {
       if (pickingBackup) return;
       pickingBackup = true;
-      // Diagnostik terlihat: ketukan harus selalu memberi respons,
-      // walau pemilih file gagal terbuka (temuan v0.1.2: diam total).
-      showToast('Membuka pemilih file…');
-      // Jalur perintah JS plugin dialog (kontekstual: diluncurkan dari
-      // Activity webview ini). Jalur Rust pick_file non-kontekstual
-      // mati diam-diam di Realme 8 Pro dan errornya ditelan jadi null.
-      var openPicker = invoke('plugin:dialog|open', {
-        options: { multiple: false, directory: false, pickerMode: 'document' },
-      });
+      // Diagnostik terlihat: ketukan harus selalu memberi respons.
+      showToast('Meminta izin penyimpanan…');
+      // Plugin Kotlin khusus: minta izin penyimpanan dulu (Android <= 12),
+      // lalu buka pemilih dokumen Android (SAF). Izin ditolak pun pemilih
+      // tetap dibuka karena SAF memberi izin per file.
+      var openPicker = invoke('plugin:backup-picker|pick_backup_file');
       var timed = Promise.race([
         openPicker,
         new Promise(function (resolve, reject) {
@@ -679,25 +677,30 @@
         }),
       ]);
       timed
-        .then(function (pickedPath) {
-          if (!pickedPath) {
-            showToast('Tidak ada file dipilih.');
-            return null;
-          }
-          // Baca SEKARANG selagi izin URI masih segar.
-          return invoke('read_backup_file', { path: String(pickedPath) });
-        })
         .then(function (picked) {
-          if (!picked || !picked.content) return;
+          if (!picked || picked.cancelled || !picked.content) {
+            if (picked && picked.permission === 'denied') {
+              showToast('Izin penyimpanan ditolak, dan tidak ada file dipilih. Ketuk lagi lalu izinkan, atau pilih file lewat pemilih dokumen.');
+            } else {
+              showToast('Tidak ada file dipilih.');
+            }
+            return;
+          }
           if (picked.content.length > MAX_BACKUP_BYTES) {
             showToast('File backup terlalu besar (maksimal 50 MB).');
             return;
           }
+          // Isi file sudah dibaca plugin SEKARANG (izin URI tidak sempat
+          // kedaluwarsa), sama seperti jalur input file di web.
           backupContentCache = picked.content;
           backupFileNameCache = picked.name || 'file backup';
           $('backupFileName').textContent = backupFileNameCache;
           document.querySelector('.file-picker').classList.add('has-file');
-          showToast('File dipilih: ' + backupFileNameCache);
+          if (picked.permission === 'denied') {
+            showToast('Izin penyimpanan ditolak, tapi file tetap terbaca lewat pemilih dokumen: ' + backupFileNameCache);
+          } else {
+            showToast('File dipilih: ' + backupFileNameCache);
+          }
         })
         .catch(function (err) {
           showToast(errorMessage(err, 'Pemilih file gagal dibuka. Coba lagi.'));

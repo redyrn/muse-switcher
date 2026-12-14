@@ -81,92 +81,10 @@ async fn import_backup(
   .map_err(|_| "Impor gagal dijalankan".to_string())?
 }
 
-// ------------------------------------------------------- native file picker
-//
-// Android WebView (wry) does not implement onShowFileChooser, so tapping
-// <input type=file> does nothing on-device (Realme 8 Pro, 2026-12-14).
-// The dialog plugin opens the native SAF picker instead; on Android it
-// returns a content:// URI, which std::fs cannot open — the fs plugin
-// reads it through the ContentResolver. Content is returned immediately
-// (same immediate-read contract as the web input path) so no URI
-// permission can expire before the user presses Impor.
-
-#[derive(serde::Serialize)]
-struct PickedBackupFile {
-  name: String,
-  content: String,
-}
-
-/// Best-effort display name from a filesystem path or content:// URI
-/// (last segment, percent-decoded; SAF document ids encode '/' as %2F).
-fn picked_display_name(raw: &str) -> String {
-  let mut decoded = String::with_capacity(raw.len());
-  let bytes = raw.as_bytes();
-  let mut i = 0;
-  while i < bytes.len() {
-    if bytes[i] == b'%'
-      && i + 2 < bytes.len()
-      && (bytes[i + 1] as char).is_ascii_hexdigit()
-      && (bytes[i + 2] as char).is_ascii_hexdigit()
-    {
-      let hex = &raw[i + 1..i + 3];
-      if let Ok(byte) = u8::from_str_radix(hex, 16) {
-        decoded.push(byte as char);
-        i += 3;
-        continue;
-      }
-    }
-    decoded.push(bytes[i] as char);
-    i += 1;
-  }
-  let name = decoded
-    .rsplit(['/', ':'])
-    .next()
-    .unwrap_or("")
-    .trim()
-    .to_string();
-  if name.is_empty() {
-    "file backup".to_string()
-  } else {
-    name
-  }
-}
-
-/// Read a file the user just picked through the dialog plugin's JS
-/// command (`plugin:dialog|open`, invoked from the frontend).
-///
-/// Why not the Rust-side dialog builder pick call (v0.1.2, dead on
-/// Realme 8 Pro)? That path is non-contextual: tauri 2.13
-/// `run_mobile_plugin` passes origin=None, so Android PluginManager
-/// launches the picker from its first-registered activity via the legacy
-/// launcher, and dialog-plugin mobile.rs maps ANY error to `f(None)` —
-/// indistinguishable from cancel, so the tap looked dead with no toast.
-/// The JS command path is contextual: the native plugin receives the
-/// Activity hosting this webview (`invoke.isContextual`) and launches
-/// from it, which is the upstream-tested route. Errors from `open`
-/// reject the JS promise and surface as a toast.
-///
-/// The returned path is a content:// URI on Android; std::fs cannot
-/// open it, the fs plugin reads through the ContentResolver. Read
-/// immediately so no URI grant can expire before Impor is pressed.
-#[tauri::command]
-async fn read_backup_file(app: AppHandle, path: String) -> Result<PickedBackupFile, String> {
-  use std::str::FromStr;
-  use tauri_plugin_fs::{FilePath, FsExt};
-
-  let file_path = FilePath::from_str(&path)
-    .map_err(|e| format!("File tidak bisa dibaca: {e}"))?;
-  let name = picked_display_name(&path);
-  // ContentResolver read can block; keep it off the async workers.
-  let content = tauri::async_runtime::spawn_blocking(move || app.fs().read_to_string(file_path))
-    .await
-    .map_err(|_| "File tidak bisa dibaca".to_string())?
-    .map_err(|e| format!("File tidak bisa dibaca: {e}"))?;
-  if content.len() > 50 * 1024 * 1024 {
-    return Err("File backup terlalu besar (maksimal 50 MB)".to_string());
-  }
-  Ok(PickedBackupFile { name, content })
-}
+// Native file picker lives in the custom Kotlin plugin
+// (android/plugins/backup-picker): storage runtime permission request +
+// ACTION_OPEN_DOCUMENT SAF, contextual launch, immediate ContentResolver
+// read. tauri-plugin-dialog stayed silently dead on the Realme 8 Pro.
 
 // ------------------------------------------------- emulator import-flow test
 //
@@ -325,8 +243,7 @@ fn close_muse(app: AppHandle) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
-    .plugin(tauri_plugin_dialog::init())
-    .plugin(tauri_plugin_fs::init())
+    .plugin(tauri_plugin_backup_picker::init())
     .setup(|app| {
       // Desktop only: keep the muse.ai child webview glued below the
       // account bar on resize. On mobile muse.ai is its own fullscreen
@@ -353,7 +270,6 @@ pub fn run() {
       load_state,
       save_state,
       import_backup,
-      read_backup_file,
       take_test_import,
       open_muse,
       close_muse
