@@ -93,7 +93,7 @@ async fn import_backup(
 // alias appears in the UI hierarchy dump + screenshot.
 //
 // Release builds: `take_test_import` always returns None
-// (#[cfg(not(debug_assertions))]), so the hook can never trigger in the
+// (#[cfg(not(any(debug_assertions, feature = "test-import")))]), so the hook can never trigger in the
 // shipped APK. Files are deleted after reading so a relaunch does not
 // re-import.
 
@@ -105,12 +105,12 @@ struct TestImportRequest {
 
 #[tauri::command]
 fn take_test_import(app: AppHandle) -> Result<Option<TestImportRequest>, String> {
-  #[cfg(not(debug_assertions))]
+  #[cfg(not(any(debug_assertions, feature = "test-import")))]
   {
     let _ = &app;
     Ok(None)
   }
-  #[cfg(debug_assertions)]
+  #[cfg(any(debug_assertions, feature = "test-import"))]
   {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Ok(dir) = app.path().app_data_dir() {
