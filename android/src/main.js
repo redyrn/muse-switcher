@@ -1,6 +1,6 @@
 'use strict';
 
-/* Muse Switcher Android — frontend prototipe v0.1.4 (vanilla JS).
+/* Muse Switcher Android — frontend prototipe v0.1.5 (vanilla JS).
  *
  * Contract with the Rust backend (Tauri 2):
  *   invoke('load_state')                        -> string | null (JSON)
@@ -654,11 +654,70 @@
     $('cancelAddAccount').addEventListener('click', function () {
       $('addAccountDialog').close();
     });
+    $('cancelFallbackFiles').addEventListener('click', function () {
+      $('fallbackFilesDialog').close();
+    });
 
     // Native picker di aplikasi Android: WebView tidak membuka
     // <input type=file> saat label diketuk (temuan Realme 8 Pro).
     // Di pratinjau web (tanpa Tauri) label tetap membuka input file.
     var pickingBackup = false;
+    function applyPickedBackup(picked) {
+      if (picked.content.length > MAX_BACKUP_BYTES) {
+        showToast('File backup terlalu besar (maksimal 50 MB).');
+        return;
+      }
+      backupContentCache = picked.content;
+      backupFileNameCache = picked.name || 'file backup';
+      $('backupFileName').textContent = backupFileNameCache;
+      document.querySelector('.file-picker').classList.add('has-file');
+      if (picked.permission === 'denied') {
+        showToast('Izin penyimpanan ditolak, tapi file tetap terbaca: ' + backupFileNameCache);
+      } else {
+        showToast('File dipilih: ' + backupFileNameCache);
+      }
+    }
+    function showFallbackFiles(picked) {
+      var files = picked.fallbackFiles || [];
+      var list = $('fallbackFileList');
+      list.replaceChildren();
+      if (!files.length) {
+        showToast('Tidak ada file .musebackup / .json di folder Download/Documents. Pindahkan file backup ke folder Download, lalu coba lagi.' +
+          (picked.fallbackError ? ' (' + picked.fallbackError + ')' : ''));
+        return;
+      }
+      files.forEach(function (file) {
+        var item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'fallback-file-item';
+        var name = document.createElement('span');
+        name.className = 'fallback-file-name';
+        name.textContent = file.name;
+        var meta = document.createElement('span');
+        meta.className = 'fallback-file-meta';
+        meta.textContent = (file.location || 'Download') +
+          (file.size ? ' · ' + Math.max(1, Math.round(file.size / 1024)) + ' KB' : '');
+        item.append(name, meta);
+        item.addEventListener('click', function () {
+          $('fallbackFilesDialog').close();
+          showToast('Membaca file…');
+          invoke('plugin:backup-picker|read_backup_file', { uri: file.uri })
+            .then(function (read) {
+              if (!read || !read.content) {
+                showToast('File tidak bisa dibaca. Coba file lain.');
+                return;
+              }
+              applyPickedBackup(read);
+            })
+            .catch(function (err) {
+              showToast(errorMessage(err, 'File tidak bisa dibaca. Coba lagi.'));
+            });
+        });
+        list.appendChild(item);
+      });
+      showToast('Pemilih file sistem tidak ada; menampilkan daftar file dari Download/Documents.');
+      $('fallbackFilesDialog').showModal();
+    }
     function pickBackupNative() {
       if (pickingBackup) return;
       pickingBackup = true;
@@ -678,6 +737,10 @@
       ]);
       timed
         .then(function (picked) {
+          if (picked && picked.fallbackFiles) {
+            showFallbackFiles(picked);
+            return;
+          }
           if (!picked || picked.cancelled || !picked.content) {
             if (picked && picked.permission === 'denied') {
               showToast('Izin penyimpanan ditolak, dan tidak ada file dipilih. Ketuk lagi lalu izinkan, atau pilih file lewat pemilih dokumen.');
@@ -686,21 +749,9 @@
             }
             return;
           }
-          if (picked.content.length > MAX_BACKUP_BYTES) {
-            showToast('File backup terlalu besar (maksimal 50 MB).');
-            return;
-          }
           // Isi file sudah dibaca plugin SEKARANG (izin URI tidak sempat
           // kedaluwarsa), sama seperti jalur input file di web.
-          backupContentCache = picked.content;
-          backupFileNameCache = picked.name || 'file backup';
-          $('backupFileName').textContent = backupFileNameCache;
-          document.querySelector('.file-picker').classList.add('has-file');
-          if (picked.permission === 'denied') {
-            showToast('Izin penyimpanan ditolak, tapi file tetap terbaca lewat pemilih dokumen: ' + backupFileNameCache);
-          } else {
-            showToast('File dipilih: ' + backupFileNameCache);
-          }
+          applyPickedBackup(picked);
         })
         .catch(function (err) {
           showToast(errorMessage(err, 'Pemilih file gagal dibuka. Coba lagi.'));

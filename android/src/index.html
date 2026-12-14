@@ -195,7 +195,7 @@
       <article class="panel">
         <h3 class="panel-title">Tentang prototipe</h3>
         <p class="panel-text">
-          Muse Switcher Android v0.1.4 — prototipe awal untuk melihat daftar
+          Muse Switcher Android v0.1.5 — prototipe awal untuk melihat daftar
           akun dan grup dari Windows di HP.
         </p>
         <ul class="limitations">
@@ -313,6 +313,22 @@
     <div class="dialog-actions">
       <button type="button" class="button button--tonal" id="cancelDeleteData">Batal</button>
       <button type="button" class="button button--danger" id="confirmDeleteData">Ya, hapus</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog: daftar file backup bawaan (fallback bila pemilih file
+       sistem tidak ada, mis. Realme UI) -->
+  <dialog class="dialog" id="fallbackFilesDialog" aria-labelledby="fallbackFilesTitle">
+    <h2 class="dialog-title" id="fallbackFilesTitle">Pilih file backup</h2>
+    <p class="dialog-text" id="fallbackFilesText">
+      Pemilih file sistem tidak tersedia di HP ini, jadi ini daftar file
+      .musebackup / .json dari folder Download dan Documents. Ketuk
+      file-nya untuk memilih. Kalau kosong, pindahkan file backup ke
+      folder Download dulu.
+    </p>
+    <div class="fallback-file-list" id="fallbackFileList"></div>
+    <div class="dialog-actions">
+      <button type="button" class="button button--tonal" id="cancelFallbackFiles">Batal</button>
     </div>
   </dialog>
 

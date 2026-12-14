@@ -77,7 +77,7 @@ test('native backup picker uses custom SAF plugin, web fallback kept', () => {
   assert.doesNotMatch(capabilities, /dialog:allow-open/);
   const picker = mainJs.slice(mainJs.indexOf('function pickBackupNative'));
   assert.match(picker, /invoke\('plugin:backup-picker\|pick_backup_file'\)/);
-  assert.match(picker, /backupContentCache = picked\.content/);
+  assert.match(mainJs, /backupContentCache = picked\.content/);
   assert.match(mainJs, /if \(!tauriInvoke\) return; \/\/ web preview/);
   assert.match(html, /class="file-picker" for="backupFile"/);
   // Contextual launch from the tapped webview's Activity.
@@ -97,7 +97,6 @@ test('storage permission declared, requested before picker, denial still picks',
   assert.match(cb, /"denied"/);
   assert.match(cb, /launchPicker\(invoke\)/);
   assert.match(pluginKt, /ACTION_OPEN_DOCUMENT/);
-  assert.doesNotMatch(pluginKt, /Intent\(Intent\.ACTION_GET_CONTENT\)/);
   assert.match(pluginKt, /openInputStream/);
   // Frontend explains denial in Indonesian.
   assert.match(mainJs, /Izin penyimpanan ditolak/);
@@ -121,4 +120,25 @@ test('version is consistent across Cargo, tauri.conf, and Tentang', () => {
   const cargo = cargoToml.match(/^version = "([0-9.]+)"/m)[1];
   assert.match(tauriConf, new RegExp('"version":"' + cargo.replace(/\./g, '\\.') + '"'));
   assert.match(html, new RegExp('Muse Switcher Android v' + cargo.replace(/\./g, '\\.')));
+});
+
+// v0.1.4 field evidence (Realme 8 Pro): OPEN_DOCUMENT has no handler
+// ("No Activity found to handle Intent"). Fallback chain must exist:
+// OPEN_DOCUMENT -> GET_CONTENT chooser -> built-in Download/Documents
+// list the user taps, then read_backup_file reads it.
+test('picker fallback chain when system picker missing', () => {
+  assert.match(pluginKt, /ACTION_OPEN_DOCUMENT/);
+  assert.match(pluginKt, /ACTION_GET_CONTENT/);
+  assert.match(pluginKt, /createChooser/);
+  assert.match(pluginKt, /ActivityNotFoundException/);
+  assert.match(pluginKt, /MediaStore\.Downloads/);
+  assert.match(pluginKt, /DIRECTORY_DOWNLOADS/);
+  assert.match(pluginKt, /DIRECTORY_DOCUMENTS/);
+  assert.match(pluginKt, /fun readBackupFile/);
+  assert.match(pluginRs, /read_backup_file/);
+  assert.match(capabilities, /"backup-picker:allow-read-backup-file"/);
+  assert.match(html, /id="fallbackFilesDialog"/);
+  assert.match(mainJs, /showFallbackFiles/);
+  assert.match(mainJs, /invoke\('plugin:backup-picker\|read_backup_file'/);
+  assert.match(mainJs, /folder Download/);
 });

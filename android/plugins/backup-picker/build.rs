@@ -1,4 +1,4 @@
-const COMMANDS: &[&str] = &["pick_backup_file"];
+const COMMANDS: &[&str] = &["pick_backup_file", "read_backup_file"];
 
 fn main() {
   tauri_plugin::Builder::new(COMMANDS)

@@ -2,4 +2,4 @@
 
 [default]
 description = "Allows picking a backup file through the native Android document picker."
-permissions = ["allow-pick-backup-file"]
+permissions = ["allow-pick-backup-file", "allow-read-backup-file"]

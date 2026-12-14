@@ -25,12 +25,33 @@ use tauri::{
 use tauri::{State, Webview};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FallbackBackupFile {
+  pub name: String,
+  pub uri: String,
+  pub location: String,
+  pub size: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PickedBackupFile {
   pub name: Option<String>,
   pub content: Option<String>,
   /// "granted" | "denied" | "not-required"
   pub permission: String,
   pub cancelled: bool,
+  /// Built-in Download/Documents list when both system pickers are
+  /// missing (Realme UI: OPEN_DOCUMENT has no handler).
+  #[serde(default)]
+  pub fallback_files: Option<Vec<FallbackBackupFile>>,
+  #[serde(default)]
+  pub fallback_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadBackupFileArgs {
+  pub uri: String,
 }
 
 pub struct BackupPicker<R: Runtime> {
@@ -67,9 +88,42 @@ async fn pick_backup_file<R: Runtime>() -> Result<PickedBackupFile, String> {
   Err("Pemilih file native hanya tersedia di Android.".to_string())
 }
 
+#[cfg(mobile)]
+#[tauri::command]
+async fn read_backup_file<R: Runtime>(
+  webview: Webview<R>,
+  picker: State<'_, BackupPicker<R>>,
+  uri: String,
+) -> Result<PickedBackupFile, String> {
+  #[cfg(target_os = "android")]
+  {
+    picker
+      .handle
+      .run_mobile_plugin_with_webview_async::<PickedBackupFile>(
+        &webview,
+        "readBackupFile",
+        ReadBackupFileArgs { uri },
+      )
+      .await
+      .map_err(|e| format!("File tidak bisa dibaca: {e}"))
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    let _ = (&webview, &picker, &uri);
+    Err("Pemilih file native hanya tersedia di Android.".to_string())
+  }
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+async fn read_backup_file<R: Runtime>(uri: String) -> Result<PickedBackupFile, String> {
+  let _ = &uri;
+  Err("Pemilih file native hanya tersedia di Android.".to_string())
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
   Builder::new("backup-picker")
-    .invoke_handler(tauri::generate_handler![pick_backup_file])
+    .invoke_handler(tauri::generate_handler![pick_backup_file, read_backup_file])
     .setup(|app, api| {
       #[cfg(target_os = "android")]
       let picker = BackupPicker {
