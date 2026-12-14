@@ -1,0 +1,308 @@
+package id.redy.museswitcher.nativeapp
+
+import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private val Bg = Color(0xFF171512)
+private val Surface = Color(0xFF221F1A)
+private val Accent = Color(0xFFE07B39)
+private val Muted = Color(0xFFB8AFA3)
+
+data class FoundFile(val name: String, val uri: Uri, val location: String)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Surface)) {
+                App()
+            }
+        }
+    }
+}
+
+@Composable
+fun App() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tab by remember { mutableIntStateOf(0) }
+    var accounts by remember { mutableStateOf<List<Account>>(emptyList()) }
+    var groups by remember { mutableStateOf<List<Group>>(emptyList()) }
+    var backupContent by remember { mutableStateOf<String?>(null) }
+    var backupName by remember { mutableStateOf("") }
+    var passphrase by remember { mutableStateOf("") }
+    var importing by remember { mutableStateOf(false) }
+    var foundFiles by remember { mutableStateOf<List<FoundFile>?>(null) }
+
+    LaunchedEffect(Unit) {
+        val (a, g) = withContext(Dispatchers.IO) { StateStore.load(ctx) }
+        accounts = a; groups = g
+    }
+    fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+
+    fun readUri(uri: Uri, name: String) {
+        scope.launch {
+            try {
+                val content = withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                        ?: throw IllegalStateException("File tidak bisa dibaca")
+                }
+                require(content.length <= 50 * 1024 * 1024) { "File backup terlalu besar (maksimal 50 MB)" }
+                backupContent = content; backupName = name
+                toast("File dipilih: $name")
+            } catch (e: Exception) { toast("File tidak bisa dibaca: ${e.message}") }
+        }
+    }
+    fun displayName(uri: Uri): String {
+        ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (i >= 0 && c.moveToFirst()) return c.getString(i) ?: "file backup"
+        }
+        return uri.lastPathSegment ?: "file backup"
+    }
+
+    // Fallback chain (Realme 8 Pro proven: no OPEN_DOCUMENT activity):
+    // 1) ACTION_OPEN_DOCUMENT  2) ACTION_GET_CONTENT chooser  3) built-in Download/Documents list
+    val getContentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val uri = r.data?.data
+        if (r.resultCode == Activity.RESULT_OK && uri != null) readUri(uri, displayName(uri))
+        else if (r.resultCode != Activity.RESULT_CANCELED) toast("Tidak ada file dipilih.")
+    }
+    fun builtInList() {
+        scope.launch {
+            val files = withContext(Dispatchers.IO) { scanBackupFiles(ctx) }
+            if (files.isEmpty()) toast("Tidak ada file .musebackup/.json di folder Download atau Documents. Pindahkan file backup ke folder Download dulu.")
+            else foundFiles = files
+        }
+    }
+    fun launchGetContent() {
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        try { getContentLauncher.launch(Intent.createChooser(intent, "Pilih file backup")) }
+        catch (e: ActivityNotFoundException) { builtInList() }
+    }
+    val openDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val uri = r.data?.data
+        if (r.resultCode == Activity.RESULT_OK && uri != null) readUri(uri, displayName(uri))
+    }
+    fun launchOpenDocument() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        try { openDocLauncher.launch(intent) }
+        catch (e: ActivityNotFoundException) { launchGetContent() }
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) toast("Izin penyimpanan ditolak, pemilih file tetap dibuka.")
+        launchOpenDocument()
+    }
+    fun pickFile() {
+        toast("Meminta izin penyimpanan…")
+        if (Build.VERSION.SDK_INT <= 32 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            permissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+        } else launchOpenDocument()
+    }
+
+    fun runImport() {
+        val content = backupContent ?: run { toast("Pilih file backup dulu."); return }
+        importing = true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.Default) { Backup.import(content, passphrase) }
+                withContext(Dispatchers.IO) { StateStore.save(ctx, result.accounts, result.groups) }
+                accounts = result.accounts; groups = result.groups
+                passphrase = ""; backupContent = null; backupName = ""
+                toast("Impor berhasil: ${result.accounts.size} akun, ${result.groups.size} grup.")
+                tab = 0
+            } catch (e: Exception) { toast(e.message ?: "Impor gagal") }
+            importing = false
+        }
+    }
+
+    Scaffold(
+        containerColor = Bg,
+        bottomBar = {
+            NavigationBar(containerColor = Surface) {
+                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 },
+                    icon = { Icon(Icons.Filled.AccountCircle, "Akun") }, label = { Text("Akun") })
+                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 },
+                    icon = { Icon(Icons.Filled.Group, "Grup") }, label = { Text("Grup") })
+                NavigationBarItem(selected = tab == 2, onClick = { tab = 2 },
+                    icon = { Icon(Icons.Filled.Settings, "Pengaturan") }, label = { Text("Pengaturan") })
+            }
+        }
+    ) { padding ->
+        Column(Modifier.padding(padding).fillMaxSize().padding(horizontal = 20.dp)) {
+            Spacer(Modifier.height(20.dp))
+            Text("Muse Switcher", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text("Siapkan akun Muse kamu", color = Muted)
+            Spacer(Modifier.height(16.dp))
+            when (tab) {
+                0 -> {
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF3A2A1C))) {
+                        Text("Native v0.1.0 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
+                            Modifier.padding(14.dp), color = Color(0xFFF0C9A8))
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    if (accounts.isEmpty()) {
+                        Text("Belum ada akun", fontWeight = FontWeight.Bold)
+                        Text("Impor backup dari Windows di tab Pengaturan.", color = Muted)
+                    } else LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        itemsIndexed(accounts) { index, account ->
+                            Card(Modifier.fillMaxWidth().clickable {
+                                val slot = index % ACCOUNT_ACTIVITIES.size
+                                ctx.startActivity(Intent(ctx, ACCOUNT_ACTIVITIES[slot])
+                                    .putExtra("accountId", account.id))
+                            }, colors = CardDefaults.cardColors(containerColor = Surface)) {
+                                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(44.dp).clip(CircleShape).background(Accent),
+                                        contentAlignment = Alignment.Center) {
+                                        Text(account.alias.take(1).uppercase(), fontWeight = FontWeight.Bold, color = Color.White)
+                                    }
+                                    Spacer(Modifier.width(14.dp))
+                                    Column {
+                                        Text(account.alias, fontWeight = FontWeight.SemiBold)
+                                        Text(account.email ?: account.displayName ?: account.authState, color = Muted)
+                                        if (account.hasCookies) Text("Ada sesi dari Windows", color = Accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                1 -> {
+                    if (groups.isEmpty()) {
+                        Text("Belum ada grup", fontWeight = FontWeight.Bold)
+                        Text("Impor backup dari Windows untuk melihat daftar grupmu.", color = Muted)
+                    } else LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(groups) { g ->
+                            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Surface)) {
+                                Column(Modifier.padding(16.dp)) {
+                                    Text(g.name, fontWeight = FontWeight.SemiBold)
+                                    Text("${g.memberCount} anggota · kirim pesan grup dari HP belum tersedia di v1", color = Muted)
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    Text("Impor data dari Windows", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    Text("1. Ekspor backup di Muse Switcher Windows dan buat kata sandi backup.\n2. Pindahkan file .musebackup ke folder Download HP ini.\n3. Pilih file-nya di sini, lalu masukkan kata sandi yang sama.", color = Muted)
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedButton(onClick = { pickFile() }, Modifier.fillMaxWidth()) {
+                        Text(if (backupName.isBlank()) "Pilih file .musebackup / .json" else backupName)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(value = passphrase, onValueChange = { passphrase = it },
+                        label = { Text("Kata sandi backup") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { runImport() }, enabled = !importing, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (importing) "Mengimpor…" else "Impor sekarang")
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    Text("Tentang", fontWeight = FontWeight.Bold)
+                    Text("Muse Switcher Android Native v0.1.0 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedButton(onClick = {
+                        scope.launch { withContext(Dispatchers.IO) { StateStore.clear(ctx) }
+                            accounts = emptyList(); groups = emptyList(); toast("Data lokal dihapus.") }
+                    }) { Text("Hapus data lokal") }
+                }
+            }
+        }
+    }
+
+    foundFiles?.let { files ->
+        AlertDialog(onDismissRequest = { foundFiles = null },
+            title = { Text("Pilih file backup") },
+            text = {
+                LazyColumn {
+                    items(files) { f ->
+                        Column(Modifier.fillMaxWidth().clickable {
+                            foundFiles = null; readUri(f.uri, f.name)
+                        }.padding(vertical = 10.dp)) {
+                            Text(f.name, fontWeight = FontWeight.SemiBold)
+                            Text(f.location, color = Muted)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { foundFiles = null }) { Text("Batal") } })
+    }
+}
+
+/** Built-in fallback: scan Download/Documents via MediaStore + direct File API. */
+fun scanBackupFiles(ctx: android.content.Context): List<FoundFile> {
+    val found = LinkedHashMap<String, FoundFile>()
+    fun add(name: String, uri: Uri, loc: String) {
+        if (name.endsWith(".musebackup", true) || name.endsWith(".json", true))
+            found.putIfAbsent(name.lowercase(), FoundFile(name, uri, loc))
+    }
+    try {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            ctx.contentResolver.query(collection,
+                arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
+                null, null, null)?.use { c ->
+                val idI = c.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                val nameI = c.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
+                while (c.moveToNext()) {
+                    val uri = Uri.withAppendedPath(collection, c.getLong(idI).toString())
+                    add(c.getString(nameI) ?: continue, uri, "Download")
+                }
+            }
+        }
+    } catch (e: Exception) { /* fall through to File scan */ }
+    for ((dir, loc) in listOf(
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) to "Download",
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS) to "Documents")) {
+        try {
+            dir?.listFiles()?.forEach { f: File -> if (f.isFile) add(f.name, Uri.fromFile(f), loc) }
+        } catch (e: Exception) { /* scoped storage may block; MediaStore path remains */ }
+    }
+    return found.values.take(50)
+}

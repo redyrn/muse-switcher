@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources><style name="Theme.MuseSwitcher" parent="android:Theme.Material.NoActionBar"><item name="android:windowBackground">#171512</item><item name="android:statusBarColor">#171512</item><item name="android:navigationBarColor">#171512</item></style></resources>

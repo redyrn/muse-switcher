@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <application android:label="Muse Switcher" android:theme="@style/Theme.MuseSwitcher" android:allowBackup="false" android:usesCleartextTraffic="false">
+        <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".Account1Activity" android:exported="false" android:process=":account1" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".Account2Activity" android:exported="false" android:process=":account2" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".Account3Activity" android:exported="false" android:process=":account3" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".Account4Activity" android:exported="false" android:process=":account4" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".Account5Activity" android:exported="false" android:process=":account5" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".Account6Activity" android:exported="false" android:process=":account6" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".Account7Activity" android:exported="false" android:process=":account7" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".Account8Activity" android:exported="false" android:process=":account8" android:configChanges="orientation|screenSize|keyboardHidden" />
+    </application>
+</manifest>
