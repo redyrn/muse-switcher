@@ -1,0 +1,120 @@
+name: Build Android Client
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing GitHub Release tag (e.g. android-v0.1.0) to attach the Android APK to"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "android-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      NDK_VERSION: "26.1.10909125"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components (platform, build-tools, NDK)
+        run: |
+          SDKMANAGER="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager)"; fi
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;${NDK_VERSION}"
+          echo "NDK_HOME=${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=${ANDROID_SDK_ROOT:-$ANDROID_HOME}" >> "$GITHUB_ENV"
+
+      - name: Setup Rust stable with Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: android/src-tauri
+          key: android
+
+      # Icons are binary and not committed under android/; reuse the Windows app icons.
+      - name: Copy app icons from Windows app
+        run: |
+          mkdir -p android/src-tauri/icons
+          cp windows/src-tauri/icons/32x32.png windows/src-tauri/icons/128x128.png windows/src-tauri/icons/icon.png android/src-tauri/icons/
+
+      # gen/android is generated in CI (not committed); --ci keeps it non-interactive.
+      - name: Initialize Tauri Android project
+        working-directory: android
+        run: npx --yes @tauri-apps/cli@2 android init --ci
+
+      # Debug build = installable APK signed with the debug key (sideload prototype).
+      # aarch64 covers essentially all modern phones.
+      - name: Build debug APK
+        working-directory: android
+        run: npx --yes @tauri-apps/cli@2 android build --apk --debug --target aarch64
+
+      - name: Package standardized APK & checksum
+        run: |
+          ver="$(node -p "require('./android/src-tauri/tauri.conf.json').version")"
+          apk="$(find android/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -path '*debug*' | head -n 1)"
+          if [ -z "$apk" ]; then
+            echo "Debug APK not found; outputs tree:"
+            find android/src-tauri/gen/android/app/build/outputs -type f | head -n 50
+            exit 1
+          fi
+          mkdir -p dist-android
+          out="dist-android/Muse-Switcher-Android-${ver}-debug.apk"
+          cp "$apk" "$out"
+          (cd dist-android && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+          ls -lh dist-android
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-switcher-android-debug-apk
+          path: dist-android/*
+          if-no-files-found: error
+
+      - name: Upload to GitHub Release (if release exists)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag=""
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+          elif [ "${{ inputs.release_tag }}" != "" ]; then
+            tag="${{ inputs.release_tag }}"
+          fi
+          if [ -z "$tag" ]; then
+            echo "No release tag specified; skipping release upload."
+            exit 0
+          fi
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag does not exist yet; skipping release upload (download from workflow artifacts instead)."
+            exit 0
+          fi
+          apk="$(find dist-android -name '*.apk' | head -n 1)"
+          gh release upload "$tag" "$apk" --clobber
+          echo "Uploaded $(basename "$apk") to GitHub Release $tag"
