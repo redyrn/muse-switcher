@@ -132,38 +132,40 @@ fn picked_display_name(raw: &str) -> String {
   }
 }
 
+/// Read a file the user just picked through the dialog plugin's JS
+/// command (`plugin:dialog|open`, invoked from the frontend).
+///
+/// Why not the Rust-side dialog builder pick call (v0.1.2, dead on
+/// Realme 8 Pro)? That path is non-contextual: tauri 2.13
+/// `run_mobile_plugin` passes origin=None, so Android PluginManager
+/// launches the picker from its first-registered activity via the legacy
+/// launcher, and dialog-plugin mobile.rs maps ANY error to `f(None)` —
+/// indistinguishable from cancel, so the tap looked dead with no toast.
+/// The JS command path is contextual: the native plugin receives the
+/// Activity hosting this webview (`invoke.isContextual`) and launches
+/// from it, which is the upstream-tested route. Errors from `open`
+/// reject the JS promise and surface as a toast.
+///
+/// The returned path is a content:// URI on Android; std::fs cannot
+/// open it, the fs plugin reads through the ContentResolver. Read
+/// immediately so no URI grant can expire before Impor is pressed.
 #[tauri::command]
-async fn pick_backup_file(app: AppHandle) -> Result<Option<PickedBackupFile>, String> {
-  use tauri_plugin_dialog::DialogExt;
-  use tauri_plugin_fs::FsExt;
+async fn read_backup_file(app: AppHandle, path: String) -> Result<PickedBackupFile, String> {
+  use std::str::FromStr;
+  use tauri_plugin_fs::{FilePath, FsExt};
 
-  let (tx, rx) = std::sync::mpsc::channel();
-  app
-    .dialog()
-    .file()
-    .set_title("Pilih file backup (.musebackup / .json)")
-    .pick_file(move |picked| {
-      let _ = tx.send(picked);
-    });
-  // pick_file is callback-based (SAF activity result); wait off-thread so
-  // the UI never blocks while the picker is open. No timeout: the user
-  // may browse as long as they like, cancelling resolves with None.
-  let picked = tauri::async_runtime::spawn_blocking(move || rx.recv())
+  let file_path = FilePath::from_str(&path)
+    .map_err(|e| format!("File tidak bisa dibaca: {e}"))?;
+  let name = picked_display_name(&path);
+  // ContentResolver read can block; keep it off the async workers.
+  let content = tauri::async_runtime::spawn_blocking(move || app.fs().read_to_string(file_path))
     .await
-    .map_err(|_| "Pemilih file gagal dijalankan".to_string())?
-    .map_err(|_| "Pemilih file gagal dijalankan".to_string())?;
-  let Some(path) = picked else {
-    return Ok(None); // user cancelled
-  };
-  let name = picked_display_name(&path.to_string());
-  let content = app
-    .fs()
-    .read_to_string(path)
+    .map_err(|_| "File tidak bisa dibaca".to_string())?
     .map_err(|e| format!("File tidak bisa dibaca: {e}"))?;
   if content.len() > 50 * 1024 * 1024 {
     return Err("File backup terlalu besar (maksimal 50 MB)".to_string());
   }
-  Ok(Some(PickedBackupFile { name, content }))
+  Ok(PickedBackupFile { name, content })
 }
 
 // ------------------------------------------------- emulator import-flow test
@@ -351,7 +353,7 @@ pub fn run() {
       load_state,
       save_state,
       import_backup,
-      pick_backup_file,
+      read_backup_file,
       take_test_import,
       open_muse,
       close_muse

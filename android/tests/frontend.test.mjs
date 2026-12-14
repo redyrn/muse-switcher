@@ -13,6 +13,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'src/index.html'), 'utf8');
 const mainJs = readFileSync(join(root, 'src/main.js'), 'utf8');
 const libRs = readFileSync(join(root, 'src-tauri/src/lib.rs'), 'utf8');
+const capabilities = readFileSync(join(root, 'src-tauri/capabilities/default.json'), 'utf8');
+const cargoToml = readFileSync(join(root, 'src-tauri/Cargo.toml'), 'utf8');
+const tauriConf = readFileSync(join(root, 'src-tauri/tauri.conf.json'), 'utf8');
 
 test('file picker accepts any file type (system file manager appears)', () => {
   assert.match(html, /id="backupFile"[^>]*accept="\*\/\*"/s);
@@ -61,16 +64,41 @@ test('frontend test import reuses real runImport path', () => {
 // Native file picker: Android WebView ignores <input type=file> taps
 // (Realme 8 Pro field video), so in-app picking must go through the
 // dialog plugin; web preview keeps the plain input fallback.
-test('native backup picker wired in Rust + frontend, web fallback kept', () => {
+// v0.1.2 regression: Rust-side app.dialog().pick_file() is
+// non-contextual and its errors are swallowed to None upstream, so the
+// tap was silently dead. The JS plugin command path is contextual
+// (launches from this webview's Activity) and rejects on error.
+test('native backup picker uses contextual JS dialog command, web fallback kept', () => {
   assert.match(libRs, /tauri_plugin_dialog::init\(\)/);
   assert.match(libRs, /tauri_plugin_fs::init\(\)/);
-  assert.match(libRs, /async fn pick_backup_file/);
-  assert.match(libRs, /pick_file\(/);
-  assert.match(libRs, /read_to_string\(path\)/);
+  assert.match(libRs, /async fn read_backup_file/);
+  assert.match(libRs, /read_to_string\(file_path\)/);
+  assert.doesNotMatch(libRs, /app\.dialog()/);
+  assert.match(capabilities, /"dialog:allow-open"/);
+  assert.match(capabilities, /"allow-read-backup-file"/);
   const picker = mainJs.slice(mainJs.indexOf('function pickBackupNative'));
-  assert.match(picker, /invoke\('pick_backup_file'\)/);
+  assert.match(picker, /invoke\('plugin:dialog\|open'/);
+  assert.match(picker, /pickerMode: 'document'/);
+  assert.match(picker, /invoke\('read_backup_file'/);
   assert.match(picker, /backupContentCache = picked\.content/);
   // Only intercept the label inside Tauri; browser preview uses input.
   assert.match(mainJs, /if \(!tauriInvoke\) return; \/\/ web preview/);
   assert.match(html, /class="file-picker" for="backupFile"/);
+});
+
+// v0.1.2 field failure was silent: no toast, no picker, guard stuck.
+// Every tap must show diagnostics and the guard must always reset.
+test('picker tap always gives visible diagnostics and cannot stick', () => {
+  const picker = mainJs.slice(mainJs.indexOf('function pickBackupNative'));
+  assert.match(picker, /showToast\('Membuka pemilih file…'\)/);
+  assert.match(picker, /Tidak ada file dipilih/);
+  assert.match(picker, /180000/);
+  assert.match(picker, /pickingBackup = false/);
+});
+
+// Tentang text drifted (v0.1.0 while APK was 0.1.2); keep all in sync.
+test('version is consistent across Cargo, tauri.conf, and Tentang', () => {
+  const cargo = cargoToml.match(/^version = "([0-9.]+)"/m)[1];
+  assert.match(tauriConf, new RegExp('"version":"' + cargo.replace(/\./g, '\\.') + '"'));
+  assert.match(html, new RegExp('Muse Switcher Android v' + cargo.replace(/\./g, '\\.')));
 });

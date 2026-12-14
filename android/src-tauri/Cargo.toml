@@ -1,6 +1,6 @@
 [package]
 name = "muse-switcher-android"
-version = "0.1.2"
+version = "0.1.3"
 description = "Muse Switcher — Android prototype (Tauri 2): akun Muse yang sama dengan aplikasi Windows, UI khusus Android"
 authors = ["redyrn"]
 edition = "2021"

@@ -1,6 +1,6 @@
 'use strict';
 
-/* Muse Switcher Android — frontend prototipe v0.1.0 (vanilla JS).
+/* Muse Switcher Android — frontend prototipe v0.1.3 (vanilla JS).
  *
  * Contract with the Rust backend (Tauri 2):
  *   invoke('load_state')                        -> string | null (JSON)
@@ -10,8 +10,10 @@
  *          groups: [{ id, name, memberCount }],
  *          cookieAccountCount: number, source: string }
  *     or throws an error string.
- *   invoke('pick_backup_file') -> { name, content } | null (native SAF
- *     picker; Android WebView ignores <input type=file> taps)
+ *   invoke('plugin:dialog|open', { options }) -> path string | null
+ *     (native SAF picker; Android WebView ignores <input type=file>
+ *     taps, and the Rust-side pick_file path was dead on Realme 8 Pro)
+ *   invoke('read_backup_file', { path }) -> { name, content }
  *   invoke('open_muse')  -> opens muse.ai child webview below the top 64px
  *   invoke('close_muse') -> closes it
  *
@@ -659,19 +661,43 @@
     function pickBackupNative() {
       if (pickingBackup) return;
       pickingBackup = true;
-      invoke('pick_backup_file')
+      // Diagnostik terlihat: ketukan harus selalu memberi respons,
+      // walau pemilih file gagal terbuka (temuan v0.1.2: diam total).
+      showToast('Membuka pemilih file…');
+      // Jalur perintah JS plugin dialog (kontekstual: diluncurkan dari
+      // Activity webview ini). Jalur Rust pick_file non-kontekstual
+      // mati diam-diam di Realme 8 Pro dan errornya ditelan jadi null.
+      var openPicker = invoke('plugin:dialog|open', {
+        options: { multiple: false, directory: false, pickerMode: 'document' },
+      });
+      var timed = Promise.race([
+        openPicker,
+        new Promise(function (resolve, reject) {
+          setTimeout(function () {
+            reject(new Error('Pemilih file tidak merespons. Coba ketuk lagi.'));
+          }, 180000);
+        }),
+      ]);
+      timed
+        .then(function (pickedPath) {
+          if (!pickedPath) {
+            showToast('Tidak ada file dipilih.');
+            return null;
+          }
+          // Baca SEKARANG selagi izin URI masih segar.
+          return invoke('read_backup_file', { path: String(pickedPath) });
+        })
         .then(function (picked) {
-          if (!picked || !picked.content) return; // dibatalkan user
+          if (!picked || !picked.content) return;
           if (picked.content.length > MAX_BACKUP_BYTES) {
             showToast('File backup terlalu besar (maksimal 50 MB).');
             return;
           }
-          // Isi file sudah dibaca Rust SEKARANG (izin URI tidak sempat
-          // kedaluwarsa), sama seperti jalur input file di web.
           backupContentCache = picked.content;
           backupFileNameCache = picked.name || 'file backup';
           $('backupFileName').textContent = backupFileNameCache;
           document.querySelector('.file-picker').classList.add('has-file');
+          showToast('File dipilih: ' + backupFileNameCache);
         })
         .catch(function (err) {
           showToast(errorMessage(err, 'Pemilih file gagal dibuka. Coba lagi.'));
