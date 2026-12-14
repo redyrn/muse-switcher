@@ -10,7 +10,10 @@ adb shell mkdir -p /sdcard/Android/data/id.redy.museswitcher/files
 adb push synthetic-backup.musebackup /sdcard/Android/data/id.redy.museswitcher/files/test-import.musebackup
 adb push synthetic-passphrase.txt /sdcard/Android/data/id.redy.museswitcher/files/test-import.passphrase.txt
 adb logcat -c
-adb shell run-as id.redy.museswitcher sh -c 'mkdir -p files && cp /sdcard/Android/data/id.redy.museswitcher/files/test-import.musebackup files/ && cp /sdcard/Android/data/id.redy.museswitcher/files/test-import.passphrase.txt files/ && ls -la files' || echo "run-as copy failed"
+adb shell "run-as id.redy.museswitcher mkdir -p files" || true
+adb shell "run-as id.redy.museswitcher cp /sdcard/Android/data/id.redy.museswitcher/files/test-import.musebackup files/test-import.musebackup" || echo run-as-copy-backup-failed
+adb shell "run-as id.redy.museswitcher cp /sdcard/Android/data/id.redy.museswitcher/files/test-import.passphrase.txt files/test-import.passphrase.txt" || echo run-as-copy-pass-failed
+adb shell "run-as id.redy.museswitcher ls -la files" || true
 adb shell am force-stop id.redy.museswitcher || true
 adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER id.redy.museswitcher || true
 adb shell am start -n id.redy.museswitcher/.MainActivity || adb shell monkey -p id.redy.museswitcher -c android.intent.category.LAUNCHER 1
