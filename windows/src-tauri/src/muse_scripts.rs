@@ -1046,7 +1046,10 @@ pub const WAKE_GROUP_WEBVIEW_JS: &str = r####"  (() => {
 
 /// Auto Connected readiness probe: classifies the account page without sending
 /// anything. Returns JSON { status, composerEnabled, statusText, hidden,
-/// netRecent } where status is cold | loading | warming | ready | working |
+/// netRecent, strictProof } where strictProof is the second guard's tighter
+/// evidence (network activity <45s, an open stream, or explicit Connected
+/// text) — mere offscreen visibility does not count, since a wake-shown page
+/// can read ready while its agent is actually idle (field video 2026-12-14). where status is cold | loading | warming | ready | working |
 /// needs_auth | error. Warming up / Connecting / Reconnecting / disconnected
 /// text never reads as ready. Ready requires a usable composer, no
 /// warming/connecting indicator, AND proof the agent connection is live:
@@ -1059,8 +1062,10 @@ pub const WAKE_GROUP_WEBVIEW_JS: &str = r####"  (() => {
 pub const AUTO_CONNECTED_PROBE_JS: &str = r####"  (() => {
     let realHidden = false;
     let netRecent = false;
+    let netStrict = false;
+    let connectedText = false;
     const out = (status, composerEnabled, statusText) =>
-      JSON.stringify({ status, composerEnabled: Boolean(composerEnabled), statusText: statusText || '', hidden: realHidden, netRecent });
+      JSON.stringify({ status, composerEnabled: Boolean(composerEnabled), statusText: statusText || '', hidden: realHidden, netRecent, strictProof: netStrict || connectedText });
     try {
       const orig = window.__museOrigVisibility;
       if (orig && orig.hidden && typeof orig.hidden.get === 'function') {
@@ -1075,8 +1080,12 @@ pub const AUTO_CONNECTED_PROBE_JS: &str = r####"  (() => {
       const net = window.__museNet;
       if (net) {
         const cutoff = Date.now() - 90000;
+        const strictCutoff = Date.now() - 45000;
+        const openStream = Array.isArray(net.entries) && net.entries.some((e) => e && e.isStream && !e.done);
         netRecent = (net.wsLastAt || 0) > cutoff || (net.esLastAt || 0) > cutoff
           || (Array.isArray(net.entries) && net.entries.some((e) => e && ((e.updatedAt || 0) > cutoff || (e.isStream && !e.done))));
+        netStrict = (net.wsLastAt || 0) > strictCutoff || (net.esLastAt || 0) > strictCutoff || openStream
+          || (Array.isArray(net.entries) && net.entries.some((e) => e && (e.updatedAt || 0) > strictCutoff));
       }
     } catch (_) { netRecent = false; }
     try {
@@ -1143,6 +1152,7 @@ pub const AUTO_CONNECTED_PROBE_JS: &str = r####"  (() => {
       const statusText = statusBits.join(' · ').slice(0, 160);
       const haystack = statusBits.join('\n') + '\n' + bodyHead;
 
+      connectedText = /(?:\bConnected\b|已连接|Terhubung)/i.test(haystack);
       const warmingRe = /(?:Warming\s*up|正在预热|预热中)/i;
       const connectingRe = /(?:Connecting|Reconnecting|Disconnected|Offline|正在连接|连接中|重连中|离线|已断开)/i;
       if (warmingRe.test(haystack)) return out('warming', composerEnabled, statusText || 'Warming up');

@@ -5,6 +5,7 @@ import {
   canManualCheckAutoConnected,
   DEFAULT_AUTO_CONNECTED_SETTINGS,
   isReadyProbe,
+  nextConfirmedAutoConnectedStatus,
   nextStableReadyCount,
   normalizeAutoConnectedSettings,
 } from "../shared/auto-connected";
@@ -78,6 +79,35 @@ describe("Auto Connected status classification", () => {
       "error"
     );
     assert.equal(autoConnectedDotState(settings, [state("a", "ready"), state("b", "error")]), "error");
+  });
+
+  it("verifying reads as pending, never ready", () => {
+    assert.equal(autoConnectedDotState(settings, [state("a", "ready"), state("b", "verifying", true)]), "pending");
+    assert.equal(isReadyProbe(state("b", "verifying", true)), false);
+  });
+
+  it("second guard confirms only with strict proof", () => {
+    const noProof = { strictProof: false };
+    // First ready read without proof: verifying, not ready.
+    let r = nextConfirmedAutoConnectedStatus("warming", "ready", noProof, 0);
+    assert.deepEqual(r, { status: "verifying", strictFails: 1 });
+    // Confirmation probe still without proof: demoted to warming.
+    r = nextConfirmedAutoConnectedStatus("verifying", "ready", noProof, r.strictFails);
+    assert.deepEqual(r, { status: "warming", strictFails: 2 });
+    // Strict proof confirms immediately and resets the failure count.
+    r = nextConfirmedAutoConnectedStatus("verifying", "ready", { strictProof: true }, 1);
+    assert.deepEqual(r, { status: "ready", strictFails: 0 });
+    // Confirmed account that goes idle again: verifying first, then warming.
+    r = nextConfirmedAutoConnectedStatus("ready", "ready", noProof, 0);
+    assert.deepEqual(r, { status: "verifying", strictFails: 1 });
+    // Ambiguous probe never demotes; working is never demoted.
+    r = nextConfirmedAutoConnectedStatus("ready", "error", { strictProof: false, ambiguous: true }, 0);
+    assert.deepEqual(r, { status: "ready", strictFails: 0 });
+    r = nextConfirmedAutoConnectedStatus("ready", "working", noProof, 1);
+    assert.deepEqual(r, { status: "working", strictFails: 0 });
+    // Clear non-ready reads pass through and reset failures.
+    r = nextConfirmedAutoConnectedStatus("verifying", "warming", noProof, 1);
+    assert.deepEqual(r, { status: "warming", strictFails: 0 });
   });
 
   it("readiness needs a usable composer and two stable probes", () => {

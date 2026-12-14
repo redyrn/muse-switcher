@@ -13,7 +13,8 @@ use crate::group_engine::{
 };
 use crate::models::{
   ensure_builtin_plugins, generate_random_hex, generate_relay_e2ee_key, load_store,
-  merge_site_adapters, now_ms, resolve_adapter_for_host, save_store_atomic, AccountBotState,
+  merge_site_adapters, next_confirmed_auto_connected_status, now_ms, resolve_adapter_for_host,
+  save_store_atomic, AccountBotState,
   AccountPageError, AutoConnectedAccountState, BackupPayload, CookieSpec,
   DownloadItemRecord, ExternalAgentRecord,
   GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupSharedSkill, ManagerSnapshot, MemberKey,
@@ -73,6 +74,9 @@ struct InnerState {
   /// True while a manual "Check now" pass is running, so repeat clicks
   /// cannot stack overlapping probe passes.
   auto_connected_checking: bool,
+  /// Consecutive second-guard strict failures per account (raw ready read
+  /// without strict proof); two in a row demote verifying -> warming.
+  auto_connected_strict_fails: HashMap<String, u32>,
   /// Accounts temporarily shown offscreen so a hidden WebView2 view really
   /// wakes its agent (group dispatch wait). Guarded accounts are wake-shown
   /// continuously via settings instead; see apply_layout_locked.
@@ -144,6 +148,7 @@ impl AppManager {
         account_bot_states: HashMap::new(),
         auto_connected_states: HashMap::new(),
         auto_connected_checking: false,
+        auto_connected_strict_fails: HashMap::new(),
         wake_shown_account_ids: HashSet::new(),
         syncing_account_ids: HashSet::new(),
         typed_email_hints: HashMap::new(),
@@ -1133,8 +1138,14 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
     let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
     let _ = Self::eval_json(&wv, muse_scripts::WAKE_GROUP_WEBVIEW_JS).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
+    let mut strict_proof = false;
+    let mut ambiguous = false;
     match Self::eval_json(&wv, muse_scripts::AUTO_CONNECTED_PROBE_JS).await {
       Some(v) => {
+        strict_proof = v
+          .get("strictProof")
+          .and_then(|x| x.as_bool())
+          .unwrap_or(false);
         state.status = v
           .get("status")
           .and_then(|x| x.as_str())
@@ -1161,6 +1172,49 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
       None => {
         state.status = "error".into();
         state.status_text = "probe_timeout".into();
+        ambiguous = true;
+      }
+    }
+    // Second guard: a raw ready read only becomes published `ready` with
+    // strict proof; otherwise it waits in `verifying` for the confirmation
+    // probe and demotes to `warming` on the second strict failure. This is
+    // also the periodic re-audit of confirmed accounts, so one that falls
+    // back to idle is caught within a cycle or two. Dispatch, panel counts
+    // and the top-bar dot only ever count confirmed ready/working.
+    {
+      let mut st = self.inner.lock().await;
+      let previous = st
+        .auto_connected_states
+        .get(account_id)
+        .map(|s| s.status.clone());
+      let fails = st
+        .auto_connected_strict_fails
+        .get(account_id)
+        .copied()
+        .unwrap_or(0);
+      let (status, fails) = next_confirmed_auto_connected_status(
+        previous.as_deref(),
+        &state.status,
+        strict_proof,
+        ambiguous,
+        fails,
+      );
+      if status == "warming" && state.status == "ready" {
+        state.status_text = format!("{} (unverified)", state.status_text.trim());
+      }
+      if ambiguous && status != state.status {
+        // Keep the confirmed state (and its text) on an ambiguous probe.
+        if let Some(prev) = st.auto_connected_states.get(account_id) {
+          state.composer_enabled = prev.composer_enabled;
+          state.status_text = prev.status_text.clone();
+        }
+      }
+      state.status = status;
+      if fails == 0 {
+        st.auto_connected_strict_fails.remove(account_id);
+      } else {
+        st.auto_connected_strict_fails
+          .insert(account_id.to_string(), fails);
       }
     }
     state.checked_at_ms = now_ms();
@@ -1289,15 +1343,25 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
           .cloned()
           .collect();
         for id in due_ids {
-          next_due_ms.insert(id.clone(), now_ms() + interval_ms);
-          mgr.probe_auto_connected_account(&app_guard, &id).await;
+          let state = mgr.probe_auto_connected_account(&app_guard, &id).await;
+          // Second guard: an unconfirmed (verifying) account gets its
+          // confirmation probe ~12s later instead of waiting a full cycle;
+          // confirmed accounts are re-audited with strict criteria every
+          // normal cycle.
+          let wait_ms = if state.status == "verifying" {
+            12_000
+          } else {
+            interval_ms
+          };
+          next_due_ms.insert(id.clone(), now_ms() + wait_ms);
         }
       }
     });
   }
 
-  /// Manual "Check now" from the Auto Connected panel: one immediate guard
-  /// pass over the guarded accounts, using the exact same wake + probe as
+  /// Manual "Check now" from the Auto Connected panel: two immediate guard
+  /// passes over the guarded accounts (first probe + second-guard
+  /// confirmation, so the result is trustworthy), using the same wake + probe as
   /// the staggered guard loop (guarded views are already wake-shown
   /// offscreen, so a Warming up account gets a real reconnect attempt).
   /// Accounts are probed sequentially with the guard's 2s stagger between
@@ -1319,11 +1383,13 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
       st.auto_connected_checking = true;
       st.store.settings.auto_connected.account_ids.clone()
     };
-    for (idx, id) in account_ids.iter().enumerate() {
-      if idx > 0 {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+    for pass in 0..2 {
+      for (idx, id) in account_ids.iter().enumerate() {
+        if pass > 0 || idx > 0 {
+          tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        self.probe_auto_connected_account(app, id).await;
       }
-      self.probe_auto_connected_account(app, id).await;
     }
     {
       let mut st = self.inner.lock().await;

@@ -252,6 +252,8 @@ function autoConnectedStatusLabel(status: string): string {
       return bi("工作中", "Working");
     case "warming":
       return bi("预热中", "Warming up");
+    case "verifying":
+      return bi("验证中…", "Verifying…");
     case "loading":
       return bi("加载中", "Loading");
     case "cold":

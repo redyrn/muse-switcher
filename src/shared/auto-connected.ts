@@ -83,6 +83,38 @@ export function isReadyProbe(
   return Boolean(probe && probe.status === "ready" && probe.composerEnabled);
 }
 
+export interface AutoConnectedProbeProof {
+  /** Strict second-guard proof: network activity <45s, an open stream, or explicit Connected text. */
+  strictProof: boolean;
+  /** Probe itself failed ambiguously (eval error / timeout), not a clear idle read. */
+  ambiguous?: boolean;
+}
+
+/**
+ * Second guard ("satpam kedua") state transition. A raw ready read is only
+ * confirmed `ready` with strict proof; without it the account sits in
+ * `verifying` for one confirmation probe (~12s later) and is demoted to
+ * `warming` on the second consecutive strict failure, so a page that merely
+ * looks ready while its agent is idle never counts as connected. Working is
+ * never demoted; an ambiguous probe keeps a confirmed/verifying state.
+ * Returns the published status and the new consecutive-strict-failure count.
+ */
+export function nextConfirmedAutoConnectedStatus(
+  previous: AutoConnectedStateKind | null | undefined,
+  raw: AutoConnectedStateKind,
+  proof: AutoConnectedProbeProof,
+  strictFails: number
+): { status: AutoConnectedStateKind; strictFails: number } {
+  if (raw === "working") return { status: "working", strictFails: 0 };
+  if (proof.ambiguous && (previous === "ready" || previous === "verifying" || previous === "working")) {
+    return { status: previous, strictFails };
+  }
+  if (raw !== "ready") return { status: raw, strictFails: 0 };
+  if (proof.strictProof) return { status: "ready", strictFails: 0 };
+  const fails = strictFails + 1;
+  return { status: fails >= 2 ? "warming" : "verifying", strictFails: fails };
+}
+
 /** Consecutive-ready counter for the dispatch gate; ready requires two stable probes. */
 export function nextStableReadyCount(
   previous: number,

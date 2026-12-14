@@ -487,7 +487,9 @@ impl AutoConnectedSettings {
 
 /// Per-account Auto Connected readiness, exposed in the snapshot for the top bar,
 /// settings checklist, and account cards. Status is one of
-/// cold | loading | warming | ready | working | needs_auth | error.
+/// cold | loading | warming | verifying | ready | working | needs_auth | error.
+/// `verifying` = first probe read ready but the second guard has not yet
+/// confirmed it with strict proof; it never counts as ready.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoConnectedAccountState {
@@ -513,6 +515,42 @@ impl AutoConnectedAccountState {
 
   pub fn is_ready(&self) -> bool {
     self.status == "ready" && self.composer_enabled
+  }
+}
+
+/// Second guard ("satpam kedua") transition, mirrored in
+/// src/shared/auto-connected.ts. A raw ready read is only confirmed `ready`
+/// with strict proof (network activity <45s, an open stream, or explicit
+/// Connected text); without it the account sits in `verifying` for one
+/// confirmation probe (~12s later) and is demoted to `warming` on the second
+/// consecutive strict failure, so a page that merely looks ready while its
+/// agent is idle never counts as connected. Working is never demoted; an
+/// ambiguous probe (eval error/timeout) keeps a confirmed/verifying state.
+/// Returns (published status, new consecutive-strict-failure count).
+pub fn next_confirmed_auto_connected_status(
+  previous: Option<&str>,
+  raw: &str,
+  strict_proof: bool,
+  ambiguous: bool,
+  strict_fails: u32,
+) -> (String, u32) {
+  if raw == "working" {
+    return ("working".into(), 0);
+  }
+  if ambiguous && matches!(previous, Some("ready" | "verifying" | "working")) {
+    return (previous.unwrap().to_string(), strict_fails);
+  }
+  if raw != "ready" {
+    return (raw.to_string(), 0);
+  }
+  if strict_proof {
+    return ("ready".into(), 0);
+  }
+  let fails = strict_fails + 1;
+  if fails >= 2 {
+    ("warming".into(), fails)
+  } else {
+    ("verifying".into(), fails)
   }
 }
 
@@ -1205,5 +1243,26 @@ mod auto_connected_tests {
     assert!(!state.is_ready());
     state.composer_enabled = true;
     assert!(state.is_ready());
+  }
+
+  #[test]
+  fn second_guard_confirms_only_with_strict_proof() {
+    // First ready read without proof: verifying, not ready.
+    let (s, f) = next_confirmed_auto_connected_status(Some("warming"), "ready", false, false, 0);
+    assert_eq!((s.as_str(), f), ("verifying", 1));
+    // Confirmation probe still without proof: demoted to warming.
+    let (s, f) = next_confirmed_auto_connected_status(Some("verifying"), "ready", false, false, f);
+    assert_eq!((s.as_str(), f), ("warming", 2));
+    // Strict proof confirms immediately and resets the failure count.
+    let (s, f) = next_confirmed_auto_connected_status(Some("verifying"), "ready", true, false, 1);
+    assert_eq!((s.as_str(), f), ("ready", 0));
+    // Confirmed account that goes idle again: verifying first, then warming.
+    let (s, f) = next_confirmed_auto_connected_status(Some("ready"), "ready", false, false, 0);
+    assert_eq!((s.as_str(), f), ("verifying", 1));
+    // Ambiguous probe never demotes; working is never demoted.
+    let (s, f) = next_confirmed_auto_connected_status(Some("ready"), "error", false, true, 0);
+    assert_eq!((s.as_str(), f), ("ready", 0));
+    let (s, f) = next_confirmed_auto_connected_status(Some("ready"), "working", false, false, 1);
+    assert_eq!((s.as_str(), f), ("working", 0));
   }
 }

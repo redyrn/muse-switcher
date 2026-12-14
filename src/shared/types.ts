@@ -86,6 +86,7 @@ export type AutoConnectedStateKind =
   | "cold"
   | "loading"
   | "warming"
+  | "verifying"
   | "ready"
   | "working"
   | "needs_auth"

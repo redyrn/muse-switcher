@@ -687,6 +687,8 @@ export const EN_TO_ID_PHRASES: Record<string, string> = {
   "When on, patrols the selected accounts and wakes idle / warming-up members.": "Saat aktif, mematroli akun yang dipilih dan membangunkan anggota yang idle / sedang memanas.",
   "While the app is open, checks the selected accounts on an interval and wakes idle / warming-up members; group messages wait until the account is truly ready instead of being lost.": "Selama aplikasi terbuka, memeriksa akun yang dipilih secara berkala dan membangunkan anggota yang idle / sedang memanas; pesan grup menunggu sampai akun benar-benar siap, bukan hilang.",
   "Workflow": "Mode Kolaborasi",
+  "Verifying": "Memverifikasi",
+  "Verifying…": "Memverifikasi…",
   "Working": "Bekerja",
   "Working Directory (optional)": "Folder Kerja (opsional)",
   "Workspace": "Ruang Kerja",
