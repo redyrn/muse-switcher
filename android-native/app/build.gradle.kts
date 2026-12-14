@@ -5,11 +5,11 @@ plugins {
 }
 android {
     namespace = "id.redy.museswitcher.nativeapp"
-    compileSdk = 34
+    compileSdk = 35
     defaultConfig {
         applicationId = "id.redy.museswitcher.nativeapp"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
     }
