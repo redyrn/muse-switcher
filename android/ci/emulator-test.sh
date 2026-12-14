@@ -11,7 +11,10 @@ adb push synthetic-backup.musebackup /sdcard/Android/data/id.redy.museswitcher/f
 adb push synthetic-passphrase.txt /sdcard/Android/data/id.redy.museswitcher/files/test-import.passphrase.txt
 adb logcat -c
 adb shell am force-stop id.redy.museswitcher || true
-adb shell monkey -p id.redy.museswitcher -c android.intent.category.LAUNCHER 1
+adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER id.redy.museswitcher || true
+adb shell am start -n id.redy.museswitcher/.MainActivity || adb shell monkey -p id.redy.museswitcher -c android.intent.category.LAUNCHER 1
+sleep 5
+adb shell dumpsys window windows | grep -E "mCurrentFocus|mFocusedApp" || true
 sleep 15
 adb shell pidof id.redy.museswitcher || (echo "App process not running after launch"; adb logcat -d | tail -n 200; exit 1)
 if adb logcat -d | grep -E "FATAL EXCEPTION|Process: id.redy.museswitcher.*has died"; then echo "Crash detected in logcat"; adb logcat -d | tail -n 200; exit 1; fi
