@@ -1,0 +1,104 @@
+name: Build Android Native Client
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing release tag to attach APK to (optional)"
+        required: false
+        type: string
+  push:
+    tags:
+      - "android-native-v*"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests (backup decrypt/parser)
+        working-directory: android-native
+        run: gradle testDebugUnitTest --stacktrace
+
+  build-android-native:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
+      - name: Install Android SDK components
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+      - name: Build debug APK (emulator)
+        working-directory: android-native
+        run: gradle assembleDebug --stacktrace
+      - name: Emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: bash android-native/ci/emulator-test.sh
+      - name: Upload emulator screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-switcher-android-native-emulator-screenshot
+          path: emulator-screenshot.png
+          if-no-files-found: ignore
+      - name: Generate ephemeral signing key
+        run: |
+          keytool -genkeypair -v -keystore /tmp/ephemeral.jks -alias muse-switcher \
+            -keyalg RSA -keysize 2048 -validity 365 \
+            -storepass ephemeral -keypass ephemeral \
+            -dname "CN=Muse Switcher, O=redyrn, C=ID"
+      - name: Build release APK (unsigned) and sign
+        working-directory: android-native
+        run: |
+          gradle assembleRelease --stacktrace
+          APK=$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign \
+            --ks /tmp/ephemeral.jks --ks-pass pass:ephemeral --key-pass pass:ephemeral \
+            --out /tmp/Muse-Switcher-Android-Native-0.1.0-release.apk "$APK"
+      - name: Package APK (size gate)
+        run: |
+          mkdir -p dist-android-native
+          cp /tmp/Muse-Switcher-Android-Native-0.1.0-release.apk dist-android-native/
+          cd dist-android-native
+          sha256sum *.apk > Muse-Switcher-Android-Native-0.1.0-release.apk.sha256
+          ls -lh
+          SIZE=$(stat -c%s Muse-Switcher-Android-Native-0.1.0-release.apk)
+          echo "APK size: $SIZE bytes"
+          if [ "$SIZE" -gt 20971520 ]; then
+            echo "::error::APK exceeds 20 MB size gate"
+            exit 1
+          fi
+      - name: Upload Android Native APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-switcher-android-native-apk
+          path: dist-android-native/
+      - name: Upload APK to Release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.release_tag }}" \
+            dist-android-native/Muse-Switcher-Android-Native-0.1.0-release.apk \
+            dist-android-native/Muse-Switcher-Android-Native-0.1.0-release.apk.sha256 \
+            --clobber || echo "Release upload skipped (release may not exist)"
