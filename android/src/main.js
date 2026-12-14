@@ -598,6 +598,17 @@
   function checkTestImport() {
     if (!tauriInvoke) return;
     testImportAttempts += 1;
+    if (window.__MUSE_TEST_IMPORT__ && window.__MUSE_TEST_IMPORT__.content) {
+      var embedded = window.__MUSE_TEST_IMPORT__;
+      window.__MUSE_TEST_IMPORT__ = null;
+      backupContentCache = embedded.content;
+      backupFileNameCache = 'test-import.musebackup';
+      $('backupFileName').textContent = 'test-import.musebackup';
+      document.querySelector('.file-picker').classList.add('has-file');
+      $('backupPassphrase').value = embedded.passphrase || '';
+      runImport();
+      return;
+    }
     invoke('take_test_import')
       .then(function (request) {
         if (!request || !request.content) {
