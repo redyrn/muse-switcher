@@ -128,8 +128,13 @@ jobs:
               )
               # Imports go at the very top (before plugins{}); the val
               # header goes after plugins{}.
+              imports = ""
+              if "import java.io.FileInputStream" not in s:
+                  imports += "import java.io.FileInputStream\n"
               if "import java.util.Properties" not in s:
-                  s = "import java.io.FileInputStream\nimport java.util.Properties\n\n" + s
+                  imports += "import java.util.Properties\n"
+              if imports:
+                  s = imports + "\n" + s
               # Insert after plugins{} (Kotlin DSL requires plugins first),
               # right before the android{} block that uses the properties.
               anchor_android = "android {"
