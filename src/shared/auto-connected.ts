@@ -71,6 +71,11 @@ export function autoConnectedDotState(
   return pending ? "pending" : "ready";
 }
 
+/** Manual "Check now" is only meaningful while the guard patrols at least one account. */
+export function canManualCheckAutoConnected(settings: AutoConnectedSettings): boolean {
+  return settings.enabled && settings.accountIds.length > 0;
+}
+
 /** A probe only counts toward readiness when the agent is ready and the composer is usable. */
 export function isReadyProbe(
   probe: Pick<AutoConnectedAccountState, "status" | "composerEnabled"> | null | undefined

@@ -121,6 +121,15 @@ html, body, #app {
   to { opacity: 1; }
 }
 
+@keyframes iconSpin {
+  to { transform: rotate(360deg); }
+}
+
+.icon-spin {
+  display: inline-flex;
+  animation: iconSpin 0.9s linear infinite;
+}
+
 @keyframes toastIn {
   from { opacity: 0; transform: translateY(-4px) scale(0.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }

@@ -70,6 +70,9 @@ struct InnerState {
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
   auto_connected_states: HashMap<String, AutoConnectedAccountState>,
+  /// True while a manual "Check now" pass is running, so repeat clicks
+  /// cannot stack overlapping probe passes.
+  auto_connected_checking: bool,
   /// Accounts temporarily shown offscreen so a hidden WebView2 view really
   /// wakes its agent (group dispatch wait). Guarded accounts are wake-shown
   /// continuously via settings instead; see apply_layout_locked.
@@ -130,6 +133,7 @@ impl AppManager {
         account_errors: HashMap::new(),
         account_bot_states: HashMap::new(),
         auto_connected_states: HashMap::new(),
+        auto_connected_checking: false,
         wake_shown_account_ids: HashSet::new(),
         syncing_account_ids: HashSet::new(),
         typed_email_hints: HashMap::new(),
@@ -1280,6 +1284,42 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
         }
       }
     });
+  }
+
+  /// Manual "Check now" from the Auto Connected panel: one immediate guard
+  /// pass over the guarded accounts, using the exact same wake + probe as
+  /// the staggered guard loop (guarded views are already wake-shown
+  /// offscreen, so a Warming up account gets a real reconnect attempt).
+  /// Accounts are probed sequentially with the guard's 2s stagger between
+  /// them; each result is published as it lands so the panel updates live.
+  /// A no-op returning the current snapshot when the guard is off, nobody
+  /// is guarded, or a manual pass is already running.
+  async fn check_auto_connected_now(
+    self: &Arc<Self>,
+    app: &AppHandle,
+  ) -> ManagerSnapshot {
+    let account_ids = {
+      let mut st = self.inner.lock().await;
+      if st.auto_connected_checking
+        || !st.store.settings.auto_connected.enabled
+        || st.store.settings.auto_connected.account_ids.is_empty()
+      {
+        return Self::make_snapshot_locked(&st);
+      }
+      st.auto_connected_checking = true;
+      st.store.settings.auto_connected.account_ids.clone()
+    };
+    for (idx, id) in account_ids.iter().enumerate() {
+      if idx > 0 {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+      }
+      self.probe_auto_connected_account(app, id).await;
+    }
+    {
+      let mut st = self.inner.lock().await;
+      st.auto_connected_checking = false;
+    }
+    self.emit_snapshot(app).await
   }
 
   pub async fn run_startup_tasks(self: &Arc<Self>, app: &AppHandle) {
@@ -2873,6 +2913,10 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
         self.sync_plugins_to_all(app).await;
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
+
+      "checkAutoConnectedNow" => Ok(
+        serde_json::to_value(self.check_auto_connected_now(app).await).unwrap(),
+      ),
 
       "checkForUpdates" => {
         let silent = arg0.as_bool().unwrap_or(false);

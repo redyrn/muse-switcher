@@ -178,6 +178,7 @@ export interface MuseDesktopApi {
     passphrase: string
   ) => Promise<{ snapshot: ManagerSnapshot; summary: SyncImportSummary }>;
 
+  checkAutoConnectedNow: () => Promise<ManagerSnapshot>;
   checkForUpdates: (silent?: boolean) => Promise<ManagerSnapshot>;
   installUpdate: () => Promise<ManagerSnapshot>;
   updateRelayConfig: (patch: {
@@ -323,6 +324,7 @@ export function createNativeMuseApi(): MuseDesktopApi {
     pushWebDav: (cfg, passphrase) => invoke("pushWebDav", cfg, passphrase),
     pullWebDav: (cfg, passphrase) => invoke("pullWebDav", cfg, passphrase),
 
+    checkAutoConnectedNow: () => invoke("checkAutoConnectedNow"),
     checkForUpdates: (silent) => invoke("checkForUpdates", Boolean(silent)),
     installUpdate: () => invoke("installUpdate"),
     updateRelayConfig: (patch) => invoke("updateRelayConfig", patch),

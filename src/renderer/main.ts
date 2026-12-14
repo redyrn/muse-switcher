@@ -2,6 +2,7 @@ import qrcode from "qrcode-generator";
 import { formatRemainingExpiry } from "../shared/quota";
 import {
   autoConnectedDotState,
+  canManualCheckAutoConnected,
   normalizeAutoConnectedSettings,
 } from "../shared/auto-connected";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
@@ -246,6 +247,21 @@ function autoConnectedBadgeCls(status: string): string {
   if (status === "ready" || status === "working") return "ok";
   if (status === "needs_auth" || status === "error") return "danger";
   return "warn";
+}
+
+let acCheckInFlight = false;
+
+/** Manual "Check now": run one immediate guard pass over the guarded accounts. */
+async function checkAutoConnectedNow(): Promise<void> {
+  if (acCheckInFlight || !canManualCheckAutoConnected(getAutoConnectedSettings())) return;
+  acCheckInFlight = true;
+  render();
+  try {
+    await runAction(() => api.checkAutoConnectedNow());
+  } finally {
+    acCheckInFlight = false;
+    render();
+  }
 }
 
 function patchAutoConnected(patch: Partial<AutoConnectedSettings>): void {
@@ -3029,6 +3045,7 @@ if (modal.kind === "auto_connected") {
             ${rows || `<div class="hint-text" style="padding:14px 0;text-align:center">${bi("尚未选择守护账号，请在完整设置中勾选。", "No guarded accounts yet. Pick them in the full settings.")}</div>`}
           </div>
           <div class="modal-foot">
+            <button class="btn" id="btn-ac-check-now" ${acCheckInFlight || !canManualCheckAutoConnected(ac) ? "disabled" : ""}><span class="${acCheckInFlight ? "icon-spin" : ""}">${ICO.refresh}</span> ${acCheckInFlight ? bi("检查中…", "Checking…") : bi("立即检查", "Check now")}</button>
             <button class="btn" id="btn-ac-open-settings">${ICO.settings} ${bi("完整设置", "Full settings")}</button>
             <button class="btn primary" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
           </div>
@@ -3497,6 +3514,9 @@ function bindEvents(): void {
   });
   document.getElementById("ac-modal-toggle")?.addEventListener("change", (e) => {
     patchAutoConnected({ enabled: (e.target as HTMLInputElement).checked });
+  });
+  document.getElementById("btn-ac-check-now")?.addEventListener("click", () => {
+    void checkAutoConnectedNow();
   });
   document.getElementById("btn-ac-open-settings")?.addEventListener("click", () => {
     void (async () => {
@@ -5070,6 +5090,14 @@ async function init(): Promise<void> {
           JSON.stringify(prevSnap?.relayState ?? null) === JSON.stringify(next.relayState ?? null) &&
           JSON.stringify(prevSnap?.settings?.relay ?? null) === JSON.stringify(next.settings?.relay ?? null);
         if (relaySame) return;
+      } else if (modal.kind === "auto_connected") {
+        // Guard/manual-check results must update the panel live while it is open.
+        const acSame =
+          JSON.stringify(prevSnap?.autoConnectedStates ?? null) ===
+            JSON.stringify(next.autoConnectedStates ?? null) &&
+          JSON.stringify(prevSnap?.settings?.autoConnected ?? null) ===
+            JSON.stringify(next.settings?.autoConnected ?? null);
+        if (acSame) return;
       } else {
         return;
       }

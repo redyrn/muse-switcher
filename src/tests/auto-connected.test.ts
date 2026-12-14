@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   autoConnectedDotState,
+  canManualCheckAutoConnected,
   DEFAULT_AUTO_CONNECTED_SETTINGS,
   isReadyProbe,
   nextStableReadyCount,
@@ -47,6 +48,12 @@ describe("Auto Connected settings", () => {
 
 describe("Auto Connected status classification", () => {
   const settings = { enabled: true, accountIds: ["a", "b"], checkIntervalSecs: 30, waitTimeoutSecs: 120 };
+
+  it("manual check needs the guard on with at least one guarded account", () => {
+    assert.equal(canManualCheckAutoConnected(settings), true);
+    assert.equal(canManualCheckAutoConnected({ ...settings, enabled: false }), false);
+    assert.equal(canManualCheckAutoConnected({ ...settings, accountIds: [] }), false);
+  });
 
   it("dot is off when disabled or nobody is guarded", () => {
     assert.equal(autoConnectedDotState({ ...settings, enabled: false }, []), "off");
