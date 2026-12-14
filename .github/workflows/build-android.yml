@@ -43,6 +43,13 @@ jobs:
       - name: Unit tests — backup import logic (decrypt round-trip, errors)
         run: cargo test --manifest-path android/backup-core/Cargo.toml
 
+      # The exact synthetic file the emulator import-flow test will push
+      # must be proven importable before any APK is built.
+      - name: Synthetic backup generator round-trip
+        run: |
+          cargo run -q --manifest-path android/backup-core/Cargo.toml --example make_synthetic_backup -- /tmp/synthetic-backup.musebackup kata-sandi-uji-emulator
+          cargo run -q --manifest-path android/backup-core/Cargo.toml --example make_synthetic_backup -- --verify /tmp/synthetic-backup.musebackup kata-sandi-uji-emulator
+
       - name: Frontend syntax + regression tests (file picker, import timeout)
         run: |
           node --check android/src/main.js
@@ -113,13 +120,25 @@ jobs:
         working-directory: android
         run: npx --yes @tauri-apps/cli@2 android build --apk --debug --target x86_64
 
+      # Synthetic backup (150k PBKDF2 iterations, same as Windows) for the
+      # emulator import-flow test. Synthetic data + passphrase only.
+      - name: Generate synthetic backup for emulator import test
+        run: |
+          cargo run -q --manifest-path android/backup-core/Cargo.toml --example make_synthetic_backup -- synthetic-backup.musebackup kata-sandi-uji-emulator
+          printf 'kata-sandi-uji-emulator' > synthetic-passphrase.txt
+          ls -lh synthetic-backup.musebackup
+
       - name: Enable KVM for emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Emulator smoke test (install, launch, no crash)
+      # Smoke + import-flow: after launch, the debug build finds the pushed
+      # synthetic backup (take_test_import hook, debug-only) and imports it
+      # through the real runImport path. Assert the synthetic alias appears
+      # in the UI hierarchy dump; screenshot both stages as evidence.
+      - name: Emulator smoke + import-flow test (install, launch, import synthetic backup)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -131,6 +150,9 @@ jobs:
             APK=$(find android/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -path '*debug*' | head -n 1)
             echo "Installing $APK"
             adb install -r "$APK"
+            adb shell mkdir -p /sdcard/Android/data/id.redy.museswitcher/files
+            adb push synthetic-backup.musebackup /sdcard/Android/data/id.redy.museswitcher/files/test-import.musebackup
+            adb push synthetic-passphrase.txt /sdcard/Android/data/id.redy.museswitcher/files/test-import.passphrase.txt
             adb logcat -c
             adb shell monkey -p id.redy.museswitcher -c android.intent.category.LAUNCHER 1
             sleep 15
@@ -138,13 +160,22 @@ jobs:
             if adb logcat -d | grep -E "FATAL EXCEPTION|Process: id.redy.museswitcher.*has died"; then echo "Crash detected in logcat"; adb logcat -d | tail -n 200; exit 1; fi
             adb exec-out screencap -p > emulator-screenshot.png
             echo "Smoke test passed: app launched and stayed alive"
+            found=0; for i in $(seq 1 24); do adb shell uiautomator dump /sdcard/ui-dump.xml > /dev/null 2>&1 || true; adb pull /sdcard/ui-dump.xml ui-dump.xml > /dev/null 2>&1 || true; if grep -q "Akun Uji Emulator" ui-dump.xml 2>/dev/null; then found=1; echo "Import-flow: synthetic account visible after $((i*5))s of polling"; break; fi; sleep 5; done
+            adb exec-out screencap -p > emulator-import-screenshot.png
+            if [ "$found" != "1" ]; then echo "Import-flow FAILED: 'Akun Uji Emulator' not in UI hierarchy"; echo "--- ui-dump.xml ---"; cat ui-dump.xml 2>/dev/null || true; echo "--- external files dir ---"; adb shell ls -la /sdcard/Android/data/id.redy.museswitcher/files/ || true; echo "--- logcat tail ---"; adb logcat -d | tail -n 200; exit 1; fi
+            adb shell pidof id.redy.museswitcher || (echo "App died during import"; adb logcat -d | tail -n 200; exit 1)
+            if adb logcat -d | grep -E "FATAL EXCEPTION|Process: id.redy.museswitcher.*has died"; then echo "Crash detected during import"; adb logcat -d | tail -n 200; exit 1; fi
+            echo "Import-flow test passed: synthetic backup imported in-app, account on screen"
 
-      - name: Upload emulator screenshot
+      - name: Upload emulator screenshots + UI dump
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: muse-switcher-android-emulator-screenshot
-          path: emulator-screenshot.png
+          path: |
+            emulator-screenshot.png
+            emulator-import-screenshot.png
+            ui-dump.xml
           if-no-files-found: ignore
 
       # Signing: if the ANDROID_KEYSTORE_* secrets exist, produce a signed
