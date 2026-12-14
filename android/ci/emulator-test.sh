@@ -10,6 +10,7 @@ adb shell mkdir -p /sdcard/Android/data/id.redy.museswitcher/files
 adb push synthetic-backup.musebackup /sdcard/Android/data/id.redy.museswitcher/files/test-import.musebackup
 adb push synthetic-passphrase.txt /sdcard/Android/data/id.redy.museswitcher/files/test-import.passphrase.txt
 adb logcat -c
+adb shell am force-stop id.redy.museswitcher || true
 adb shell monkey -p id.redy.museswitcher -c android.intent.category.LAUNCHER 1
 sleep 15
 adb shell pidof id.redy.museswitcher || (echo "App process not running after launch"; adb logcat -d | tail -n 200; exit 1)

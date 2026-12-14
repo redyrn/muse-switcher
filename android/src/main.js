@@ -594,11 +594,16 @@
    * dijalankan lewat runImport() yang sama persis dengan impor manual
    * (merge, render, simpan), bukan jalur pintas. */
 
+  var testImportAttempts = 0;
   function checkTestImport() {
     if (!tauriInvoke) return;
+    testImportAttempts += 1;
     invoke('take_test_import')
       .then(function (request) {
-        if (!request || !request.content) return;
+        if (!request || !request.content) {
+          if (testImportAttempts < 12) setTimeout(checkTestImport, 5000);
+          return;
+        }
         backupContentCache = request.content;
         backupFileNameCache = 'test-import.musebackup';
         $('backupFileName').textContent = 'test-import.musebackup';
