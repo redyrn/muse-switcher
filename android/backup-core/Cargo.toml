@@ -1,0 +1,16 @@
+[package]
+name = "muse-backup-core"
+version = "0.1.1"
+description = "Pure backup-import logic for Muse Switcher Android (unit-tested on host, no Tauri deps)"
+edition = "2021"
+rust-version = "1.82"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Backup decryption, identical stack to windows/src-tauri/src/crypto_backup.rs
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"

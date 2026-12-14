@@ -1,0 +1,42 @@
+// Regression tests for the field failures Redy hit on-device:
+// 1. File picker only offered TeraBox/Terminal (accept filter too narrow).
+// 2. Import file unreadable (URI permission expired before read).
+// 3. Import stuck (no timeout, decrypt on main thread — Rust side).
+// Static guards: cheap, no deps, run with `node --test`.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const html = readFileSync(join(root, 'src/index.html'), 'utf8');
+const mainJs = readFileSync(join(root, 'src/main.js'), 'utf8');
+const libRs = readFileSync(join(root, 'src-tauri/src/lib.rs'), 'utf8');
+
+test('file picker accepts any file type (system file manager appears)', () => {
+  assert.match(html, /id="backupFile"[^>]*accept="\*\/\*"/s);
+  assert.doesNotMatch(html, /accept="\.musebackup/);
+});
+
+test('backup file is read immediately on selection, not on import click', () => {
+  assert.match(mainJs, /backupContentCache/);
+  const changeHandler = mainJs.slice(mainJs.indexOf("addEventListener('change'"));
+  assert.match(changeHandler, /file\.text\(\)|readAsText/);
+  // Import path must consume the cache, not re-read the File object.
+  assert.match(mainJs, /Promise\.resolve\(backupContentCache\)/);
+});
+
+test('import has a timeout so UI cannot hang forever', () => {
+  assert.match(mainJs, /Promise\.race/);
+  assert.match(mainJs, /60000/);
+});
+
+test('decrypt runs off the main thread (spawn_blocking)', () => {
+  assert.match(libRs, /spawn_blocking/);
+  assert.match(libRs, /async fn import_backup/);
+});
+
+test('user data is never rendered via innerHTML', () => {
+  assert.doesNotMatch(mainJs, /\.innerHTML\s*=/);
+});

@@ -19,22 +19,13 @@
 //! process with WebView.setDataDirectorySuffix(), or upstream Tauri/wry
 //! profile support on Android.
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
-use base64::engine::general_purpose::STANDARD as B64;
-use base64::Engine;
-use hmac::Hmac;
-use pbkdf2::pbkdf2;
-use serde::Serialize;
 use serde_json::Value;
-use sha2::Sha256;
 use std::fs;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 #[cfg(desktop)]
 use tauri::{LogicalPosition, LogicalSize, Position, Size};
 
-const BACKUP_FORMAT: &str = "muse-switcher-backup-v1";
 const MUSE_WEBVIEW_LABEL: &str = "muse";
 /// Height of the frontend account bar shown above the muse.ai child webview.
 #[cfg(desktop)]
@@ -73,188 +64,21 @@ fn save_state(app: AppHandle, state: String) -> Result<(), String> {
 
 // ------------------------------------------------------------- backup import
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportedAccount {
-  id: String,
-  alias: String,
-  email: Option<String>,
-  display_name: Option<String>,
-  auth_state: String,
-  has_cookies: bool,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportedGroup {
-  id: String,
-  name: String,
-  member_count: usize,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportResult {
-  accounts: Vec<ImportedAccount>,
-  groups: Vec<ImportedGroup>,
-  cookie_account_count: usize,
-  source: String,
-}
-
-fn decrypt_backup_envelope(env: &Value, passphrase: &str) -> Result<Value, String> {
-  if passphrase.is_empty() {
-    return Err("Masukkan kata sandi backup dari aplikasi Windows".into());
-  }
-  let get_str = |key: &str| {
-    env
-      .get(key)
-      .and_then(|v| v.as_str())
-      .ok_or_else(|| format!("File backup tidak lengkap ({key})"))
-  };
-  let salt = B64.decode(get_str("salt")?).map_err(|_| "Salt backup rusak")?;
-  let iv = B64.decode(get_str("iv")?).map_err(|_| "IV backup rusak")?;
-  let tag = B64.decode(get_str("tag")?).map_err(|_| "Tag backup rusak")?;
-  let ct = B64
-    .decode(get_str("ciphertext")?)
-    .map_err(|_| "Isi backup rusak")?;
-  if iv.len() != 12 || tag.len() != 16 {
-    return Err("Header enkripsi backup tidak valid".into());
-  }
-  let iterations = env
-    .get("iterations")
-    .and_then(|v| v.as_u64())
-    .unwrap_or(150_000)
-    .max(10_000) as u32;
-  let mut key = [0u8; 32];
-  let _ = pbkdf2::<Hmac<Sha256>>(passphrase.as_bytes(), &salt, iterations, &mut key);
-  let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "Gagal menyiapkan dekripsi")?;
-  let mut combined = Vec::with_capacity(ct.len() + tag.len());
-  combined.extend_from_slice(&ct);
-  combined.extend_from_slice(&tag);
-  let plain = cipher
-    .decrypt(Nonce::from_slice(&iv), combined.as_ref())
-    .map_err(|_| "Kata sandi salah atau file backup rusak")?;
-  serde_json::from_slice::<Value>(&plain).map_err(|_| "Isi backup tidak bisa dibaca".to_string())
-}
-
-fn parse_payload(payload: &Value, source: &str) -> Result<ImportResult, String> {
-  let accounts_raw = payload
-    .get("accounts")
-    .and_then(|v| v.as_array())
-    .cloned()
-    .unwrap_or_default();
-  let cookies_map = payload.get("accountCookies").and_then(|v| v.as_object());
-  let mut cookie_account_count = 0usize;
-  let mut accounts = Vec::new();
-  for (i, item) in accounts_raw.iter().enumerate() {
-    let id = item
-      .get("id")
-      .and_then(|v| v.as_str())
-      .map(|s| s.to_string())
-      .unwrap_or_else(|| format!("imported-{}", i + 1));
-    let alias = item
-      .get("alias")
-      .or_else(|| item.get("name"))
-      .and_then(|v| v.as_str())
-      .map(|s| s.trim().to_string())
-      .filter(|s| !s.is_empty())
-      .unwrap_or_else(|| format!("Akun {}", i + 1));
-    let email = item
-      .get("email")
-      .and_then(|v| v.as_str())
-      .map(|s| s.trim().to_string())
-      .filter(|s| !s.is_empty());
-    let display_name = item
-      .get("displayName")
-      .and_then(|v| v.as_str())
-      .map(|s| s.trim().to_string())
-      .filter(|s| !s.is_empty());
-    let auth_state = item
-      .get("authState")
-      .and_then(|v| v.as_str())
-      .unwrap_or("unknown")
-      .to_string();
-    let has_cookies = cookies_map
-      .and_then(|m| m.get(&id))
-      .and_then(|v| v.as_array())
-      .map(|a| !a.is_empty())
-      .unwrap_or(false);
-    if has_cookies {
-      cookie_account_count += 1;
-    }
-    accounts.push(ImportedAccount {
-      id,
-      alias,
-      email,
-      display_name,
-      auth_state,
-      has_cookies,
-    });
-  }
-  let groups = payload
-    .get("groupChats")
-    .and_then(|v| v.as_array())
-    .map(|arr| {
-      arr
-        .iter()
-        .enumerate()
-        .map(|(i, g)| ImportedGroup {
-          id: g
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| format!("group-{}", i + 1)),
-          name: g
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Grup")
-            .to_string(),
-          member_count: g
-            .get("members")
-            .and_then(|v| v.as_array())
-            .map(|m| m.len())
-            .unwrap_or(0),
-        })
-        .collect()
-    })
-    .unwrap_or_default();
-  if accounts.is_empty() {
-    return Err("Tidak ada akun ditemukan di file itu".into());
-  }
-  Ok(ImportResult {
-    accounts,
-    groups,
-    cookie_account_count,
-    source: source.to_string(),
-  })
-}
-
 /// Import the Windows app's encrypted `.musebackup` / WebDAV sync payload
 /// (same envelope), or a plain exported accounts JSON as fallback.
+/// Logic lives in `muse-backup-core` so it is unit-tested on host CI.
 #[tauri::command]
-async fn import_backup(content: String, passphrase: String) -> Result<ImportResult, String> {
+async fn import_backup(
+  content: String,
+  passphrase: String,
+) -> Result<muse_backup_core::ImportResult, String> {
   // Dekripsi (PBKDF2) jangan di main thread: UI Android bisa dianggap
   // stuck/ANR. Jalankan di blocking thread pool.
-  tauri::async_runtime::spawn_blocking(move || import_backup_blocking(content, passphrase))
-    .await
-    .map_err(|_| "Impor gagal dijalankan".to_string())?
-}
-
-fn import_backup_blocking(content: String, passphrase: String) -> Result<ImportResult, String> {
-  let value: Value =
-    serde_json::from_str(&content).map_err(|_| "File tidak bisa dibaca (bukan JSON valid)")?;
-  if value.get("format").and_then(|v| v.as_str()) == Some(BACKUP_FORMAT) {
-    let payload = decrypt_backup_envelope(&value, &passphrase)?;
-    return parse_payload(&payload, "backup-windows");
-  }
-  if value.is_array() {
-    let wrapped = serde_json::json!({ "accounts": value });
-    return parse_payload(&wrapped, "json-akun");
-  }
-  if value.get("accounts").is_some() {
-    return parse_payload(&value, "json-akun");
-  }
-  Err("Format file tidak dikenal. Pakai file .musebackup dari aplikasi Windows".into())
+  tauri::async_runtime::spawn_blocking(move || {
+    muse_backup_core::import_backup_blocking(content, passphrase)
+  })
+  .await
+  .map_err(|_| "Impor gagal dijalankan".to_string())?
 }
 
 // ------------------------------------------------------------ muse.ai view

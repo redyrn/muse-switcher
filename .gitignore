@@ -16,3 +16,5 @@ android/src-tauri/gen/
 dist-android/
 
 android/src-tauri/icons/
+android/backup-core/target/
+android/backup-core/Cargo.lock

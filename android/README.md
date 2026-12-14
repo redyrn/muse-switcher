@@ -78,3 +78,25 @@ Tanpa secret itu CI tetap jalan dan menghasilkan APK debug (tetap kecil
 berkat profil di atas, tapi tanda tangannya berubah tiap build sehingga
 harus uninstall dulu sebelum install versi berikutnya). Pindah dari
 debug ke release juga butuh uninstall sekali terakhir.
+
+## Testing (gerbang sebelum Deploy)
+
+Sesuai blueprint workflow, APK tidak boleh dirilis sebelum lolos Testing:
+
+1. **Unit test logika backup** (`android/backup-core`, crate murni tanpa Tauri):
+   `cargo test --manifest-path android/backup-core/Cargo.toml`
+   Mencakup round-trip dekripsi envelope Windows, kata sandi salah/kosong,
+   impor JSON polos, format tidak valid. Data uji sintetis saja.
+2. **Tes regresi frontend** (`android/tests/frontend.test.mjs`):
+   `node --test android/tests/frontend.test.mjs`
+   Menjaga file picker (`accept="*/*"`), baca file segera saat dipilih,
+   timeout impor, dekripsi di luar main thread, tanpa `innerHTML`.
+3. **Smoke test emulator** di CI: APK debug x86_64 diinstall di emulator
+   Android API 34, aplikasi diluncurkan, proses harus tetap hidup tanpa
+   crash di logcat; screenshot diupload sebagai artifact.
+4. **Gerbang ukuran APK**: build gagal bila APK rilis > 20 MB
+   (APK debug 119 MB tidak boleh terulang).
+
+Job `test` di `.github/workflows/build-android.yml` wajib hijau sebelum
+job `build-android` jalan. Yang tetap hanya bisa dibuktikan di HP fisik:
+file picker per merek HP, kecepatan install, login Muse asli.
