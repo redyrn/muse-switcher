@@ -295,6 +295,20 @@ jobs:
             exit 1
           fi
 
+      # Storage permission gate: READ_EXTERNAL_STORAGE (maxSdk 32) must be
+      # merged into the APK from the backup-picker plugin manifest, or the
+      # runtime permission request can never appear on-device.
+      - name: Verify storage permission in APK
+        run: |
+          apk="$(find dist-android -name '*.apk' | head -n 1)"
+          aapt="$ANDROID_HOME/build-tools/34.0.0/aapt"
+          "$aapt" dump permissions "$apk" | tee /tmp/apk-permissions.txt
+          grep -q "android.permission.READ_EXTERNAL_STORAGE" /tmp/apk-permissions.txt || {
+            echo "::error::READ_EXTERNAL_STORAGE missing from APK manifest"
+            exit 1
+          }
+          echo "Storage permission present in APK"
+
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
