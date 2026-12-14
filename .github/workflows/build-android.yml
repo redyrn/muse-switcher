@@ -15,7 +15,41 @@ permissions:
   contents: write
 
 jobs:
+  # Testing gate (blueprint: Testing before Deploy). Field failures that
+  # shipped untested — import stuck, file picker, 119 MB APK — are covered
+  # by these tests + the size gate + emulator smoke test in build-android.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust build cache (backup-core)
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: android/backup-core
+          key: backup-core-test
+
+      # Pure logic crate: no Tauri system deps (webkit/gtk) needed on host.
+      - name: Unit tests — backup import logic (decrypt round-trip, errors)
+        run: cargo test --manifest-path android/backup-core/Cargo.toml
+
+      - name: Frontend syntax + regression tests (file picker, import timeout)
+        run: |
+          node --check android/src/main.js
+          node --test android/tests/frontend.test.mjs
+
   build-android:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -52,7 +86,7 @@ jobs:
       - name: Setup Rust stable with Android target
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,x86_64-linux-android
 
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
@@ -70,6 +104,48 @@ jobs:
       - name: Initialize Tauri Android project
         working-directory: android
         run: npx --yes @tauri-apps/cli@2 android init --ci
+
+      # Emulator smoke test: build an x86_64 DEBUG APK (release aarch64 APK
+      # cannot run on the x86_64 emulator), install it, launch the app, and
+      # assert the process stays alive with no fatal crash in logcat.
+      # Screenshot is uploaded as artifact for visual verification.
+      - name: Build x86_64 debug APK for emulator
+        working-directory: android
+        run: npx --yes @tauri-apps/cli@2 android build --apk --debug --target x86_64
+
+      - name: Enable KVM for emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Emulator smoke test (install, launch, no crash)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            APK=$(find android/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -path '*debug*' | head -n 1)
+            echo "Installing $APK"
+            adb install -r "$APK"
+            adb logcat -c
+            adb shell monkey -p id.redy.museswitcher -c android.intent.category.LAUNCHER 1
+            sleep 15
+            adb shell pidof id.redy.museswitcher || (echo "App process not running after launch"; adb logcat -d | tail -n 200; exit 1)
+            if adb logcat -d | grep -E "FATAL EXCEPTION|Process: id.redy.museswitcher.*has died"; then echo "Crash detected in logcat"; adb logcat -d | tail -n 200; exit 1; fi
+            adb exec-out screencap -p > emulator-screenshot.png
+            echo "Smoke test passed: app launched and stayed alive"
+
+      - name: Upload emulator screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: muse-switcher-android-emulator-screenshot
+          path: emulator-screenshot.png
+          if-no-files-found: ignore
 
       # Signing: if the ANDROID_KEYSTORE_* secrets exist, produce a signed
       # RELEASE APK (minified, stable signature -> installs over previous
@@ -195,6 +271,14 @@ jobs:
           cp "$apk" "$out"
           (cd dist-android && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
           ls -lh dist-android
+          # Size gate: the 119 MB debug APK must never ship again.
+          size_bytes="$(stat -c%s "$out")"
+          max_bytes=$((20 * 1024 * 1024))
+          echo "APK size: $size_bytes bytes (gate: <= $max_bytes)"
+          if [ "$size_bytes" -gt "$max_bytes" ]; then
+            echo "::error::APK too large: $size_bytes bytes exceeds 20 MB gate"
+            exit 1
+          fi
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
