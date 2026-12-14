@@ -147,8 +147,11 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: |
-            APK=$(find android/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -path '*debug*' | head -n 1)
+            find android -name '*.apk' | head -n 20
+            APK=$(find android -name '*.apk' -path '*debug*' | head -n 1)
+            if [ -z "$APK" ]; then APK=$(find android -name '*.apk' | head -n 1); fi
             echo "Installing $APK"
+            test -n "$APK"
             adb install -r "$APK"
             adb shell mkdir -p /sdcard/Android/data/id.redy.museswitcher/files
             adb push synthetic-backup.musebackup /sdcard/Android/data/id.redy.museswitcher/files/test-import.musebackup
