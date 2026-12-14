@@ -537,7 +537,14 @@
 
     Promise.resolve(backupContentCache)
       .then(function (content) {
-        return invoke('import_backup', { content: content, passphrase: passphrase });
+        return Promise.race([
+          invoke('import_backup', { content: content, passphrase: passphrase }),
+          new Promise(function (_, reject) {
+            setTimeout(function () {
+              reject(new Error('Impor kelamaan (lebih dari 60 detik). Coba lagi, pastikan kata sandi benar.'));
+            }, 60000);
+          })
+        ]);
       })
       .then(function (result) {
         var summary = mergeImport(result);

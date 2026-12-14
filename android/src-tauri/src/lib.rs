@@ -232,7 +232,15 @@ fn parse_payload(payload: &Value, source: &str) -> Result<ImportResult, String> 
 /// Import the Windows app's encrypted `.musebackup` / WebDAV sync payload
 /// (same envelope), or a plain exported accounts JSON as fallback.
 #[tauri::command]
-fn import_backup(content: String, passphrase: String) -> Result<ImportResult, String> {
+async fn import_backup(content: String, passphrase: String) -> Result<ImportResult, String> {
+  // Dekripsi (PBKDF2) jangan di main thread: UI Android bisa dianggap
+  // stuck/ANR. Jalankan di blocking thread pool.
+  tauri::async_runtime::spawn_blocking(move || import_backup_blocking(content, passphrase))
+    .await
+    .map_err(|_| "Impor gagal dijalankan".to_string())?
+}
+
+fn import_backup_blocking(content: String, passphrase: String) -> Result<ImportResult, String> {
   let value: Value =
     serde_json::from_str(&content).map_err(|_| "File tidak bisa dibaca (bukan JSON valid)")?;
   if value.get("format").and_then(|v| v.as_str()) == Some(BACKUP_FORMAT) {
