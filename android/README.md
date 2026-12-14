@@ -41,9 +41,40 @@ runner Ubuntu, Java 17, Android SDK/NDK 26.1.10909125, target Rust
 
 1. Actions → **Build Android Client** → Run workflow (opsional isi
    `release_tag` kalau Release-nya sudah ada).
-2. Unduh artifact `muse-switcher-android-debug-apk`, install
-   `Muse-Switcher-Android-<versi>-debug.apk` di HP (izinkan install dari
+2. Unduh artifact `muse-switcher-android-apk`, install
+   `Muse-Switcher-Android-<versi>-<release|debug>.apk` di HP (izinkan install dari
    sumber ini).
 
 `src-tauri/gen/android` dibuat di CI (`tauri android init --ci`), tidak
 di-commit. Build Windows tidak disentuh sama sekali.
+
+### APK kecil + tanda tangan stabil (release)
+
+Profil Rust release dioptimalkan ukuran (`strip`, `lto`, `opt-level="s"`,
+`panic="abort"` di `src-tauri/Cargo.toml`) dan fitur desktop-only
+`unstable` tidak ikut di build mobile, jadi APK jauh lebih kecil dari
+build debug awal (119 MB di HP).
+
+Supaya CI menghasilkan APK **release** bertanda tangan stabil (bisa
+install menimpa versi sebelumnya), set 4 secret di GitHub repo
+(Settings → Secrets and variables → Actions). Keystore dan kata sandi
+JANGAN pernah di-commit ke repo publik ini:
+
+- `ANDROID_KEYSTORE_BASE64` — base64 file keystore `.jks`
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
+
+Buat keystore sekali (simpan file + kata sandinya baik-baik; hilang =
+tidak bisa update menimpa lagi):
+
+```sh
+keytool -genkeypair -v -keystore muse-switcher-release.jks -alias muse-switcher \
+  -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 muse-switcher-release.jks   # hasilnya jadi ANDROID_KEYSTORE_BASE64
+```
+
+Tanpa secret itu CI tetap jalan dan menghasilkan APK debug (tetap kecil
+berkat profil di atas, tapi tanda tangannya berubah tiap build sehingga
+harus uninstall dulu sebelum install versi berikutnya). Pindah dari
+debug ke release juga butuh uninstall sekali terakhir.

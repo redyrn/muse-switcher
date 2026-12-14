@@ -1,6 +1,6 @@
 [package]
 name = "muse-switcher-android"
-version = "0.1.0"
+version = "0.1.1"
 description = "Muse Switcher — Android prototype (Tauri 2): akun Muse yang sama dengan aplikasi Windows, UI khusus Android"
 authors = ["redyrn"]
 edition = "2021"
@@ -14,8 +14,6 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# "unstable" unlocks multiwebview (child webview for muse.ai), same as Windows app.
-tauri = { version = "2.12", features = ["unstable"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
@@ -25,3 +23,22 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 hmac = "0.12"
 sha2 = "0.10"
 base64 = "0.22"
+
+# Mobile (Android/iOS): no "unstable" — multiwebview/add_child is desktop-only,
+# the mobile code opens muse.ai in its own WebviewWindow. Dropping the
+# feature shrinks the APK and removes dead code.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri = { version = "2.12" }
+
+# Desktop dev builds keep "unstable" for the child-webview path in lib.rs.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri = { version = "2.12", features = ["unstable"] }
+
+# Size-optimized release profile: the debug APK was 119 MB on-device, mostly
+# unstripped Rust symbols. strip+lto+opt-s typically cuts the .so by 70-90%.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
