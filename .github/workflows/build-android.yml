@@ -88,9 +88,20 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "No signing secrets; will build debug APK."
-            echo "ANDROID_BUILD_TYPE=debug" >> "$GITHUB_ENV"
-            exit 0
+            # No stable signing secrets yet: generate an ephemeral keystore so
+            # we still ship a minified, stripped RELEASE APK (fast install).
+            # Signature changes per build, so uninstall before updating until
+            # ANDROID_KEYSTORE_* secrets are configured.
+            echo "No signing secrets; generating ephemeral keystore for release APK."
+            gen_tmp="android/src-tauri/gen/android"
+            keytool -genkeypair -v -keystore "$gen_tmp/ephemeral.jks" -alias muse-switcher \
+              -keyalg RSA -keysize 2048 -validity 365 \
+              -storepass ephemeral -keypass ephemeral \
+              -dname "CN=Muse Switcher, O=redyrn, C=ID"
+            ANDROID_KEYSTORE_BASE64="$(base64 -w0 "$gen_tmp/ephemeral.jks")"
+            ANDROID_KEYSTORE_PASSWORD="ephemeral"
+            ANDROID_KEY_ALIAS="muse-switcher"
+            ANDROID_KEY_PASSWORD="ephemeral"
           fi
           gen="android/src-tauri/gen/android"
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$gen/keystore.jks"
