@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#171512">
+  <title>Muse Switcher</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="main.js" defer></script>
+</head>
+<body>
+  <!-- Top app bar. In account mode (body.muse-open) its total height is
+       exactly 64px so it aligns with the native Muse child webview that
+       the Rust backend places below the top 64px. -->
+  <header class="app-bar" id="appBar">
+    <div class="app-bar-normal" id="headerNormal">
+      <div class="app-bar-titles">
+        <h1 class="app-bar-title">Muse Switcher</h1>
+        <p class="app-bar-subtitle" id="headerSubtitle">Siapkan akun Muse kamu</p>
+      </div>
+    </div>
+    <div class="app-bar-account" id="headerAccount" hidden>
+      <button type="button" class="back-button" id="backButton" aria-label="Kembali ke daftar akun">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M15 5l-7 7 7 7"></path>
+        </svg>
+        <span>Kembali</span>
+      </button>
+      <div class="app-bar-titles app-bar-titles--account">
+        <p class="app-bar-title app-bar-title--account" id="openAccountName">Akun</p>
+        <p class="app-bar-subtitle" id="openAccountSubtitle">muse.ai</p>
+      </div>
+    </div>
+  </header>
+
+  <main class="content" id="content">
+    <!-- ============ Tab: Akun ============ -->
+    <section class="view" id="view-accounts" role="tabpanel" aria-labelledby="tab-accounts">
+      <div class="note-banner" role="note">
+        <svg class="note-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+             aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="M12 11v5"></path>
+          <path d="M12 7.5v.01" stroke-width="2.8"></path>
+        </svg>
+        <p>
+          <strong>Prototipe v0 — satu sesi bersama.</strong>
+          Semua akun membuka sesi Muse yang sama di HP ini. Login sekali saja,
+          sesinya tersimpan di HP. Sesi dari Windows belum dipakai untuk login
+          otomatis per akun.
+        </p>
+      </div>
+
+      <div class="section-row">
+        <h2 class="section-title">Akun saya</h2>
+        <button type="button" class="button button--tonal button--small" data-goto-settings>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M12 4v11"></path>
+            <path d="m8 11 4 4 4-4"></path>
+            <path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"></path>
+          </svg>
+          <span>Impor dari Windows</span>
+        </button>
+      </div>
+
+      <div class="card-list" id="accountList"></div>
+
+      <div class="empty-state" id="accountsEmpty" hidden>
+        <div class="empty-state-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" focusable="false">
+            <circle cx="12" cy="8" r="4"></circle>
+            <path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"></path>
+          </svg>
+        </div>
+        <h3>Belum ada akun</h3>
+        <p>
+          Impor daftar akun dari aplikasi Muse Switcher di Windows, atau
+          tambahkan akun secara manual. Setelah itu, ketuk kartu akun untuk
+          membuka Muse.
+        </p>
+        <div class="empty-state-actions">
+          <button type="button" class="button button--primary" data-goto-settings>
+            Impor dari Windows
+          </button>
+          <button type="button" class="button button--tonal" id="emptyAddAccountButton">
+            Tambah manual
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Tab: Grup ============ -->
+    <section class="view" id="view-groups" role="tabpanel" aria-labelledby="tab-groups" hidden>
+      <div class="note-banner" role="note">
+        <svg class="note-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+             aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="M12 11v5"></path>
+          <path d="M12 7.5v.01" stroke-width="2.8"></path>
+        </svg>
+        <p>
+          Di prototipe ini grup hanya ditampilkan sebagai daftar. Mengirim
+          pesan grup dari HP belum tersedia.
+        </p>
+      </div>
+
+      <div class="section-row">
+        <h2 class="section-title">Grup saya</h2>
+      </div>
+
+      <div class="card-list" id="groupList"></div>
+
+      <div class="empty-state" id="groupsEmpty" hidden>
+        <div class="empty-state-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" focusable="false">
+            <circle cx="9" cy="8" r="3.5"></circle>
+            <path d="M2.5 20c.6-3.4 3.2-5 6.5-5s5.9 1.6 6.5 5"></path>
+            <path d="M16 5.2a3.5 3.5 0 0 1 0 6.6"></path>
+            <path d="M18.5 15.3c1.7.7 2.7 2.2 3 4.7"></path>
+          </svg>
+        </div>
+        <h3>Belum ada grup</h3>
+        <p>
+          Grup akan muncul di sini setelah kamu mengimpor data dari aplikasi
+          Muse Switcher di Windows.
+        </p>
+        <div class="empty-state-actions">
+          <button type="button" class="button button--primary" data-goto-settings>
+            Impor dari Windows
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Tab: Pengaturan ============ -->
+    <section class="view" id="view-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <div class="section-row">
+        <h2 class="section-title">Pengaturan</h2>
+      </div>
+
+      <article class="panel">
+        <h3 class="panel-title">Impor data dari Windows</h3>
+        <ol class="steps">
+          <li>
+            Di aplikasi Muse Switcher di Windows, ekspor backup dari menu
+            sinkronisasi/backup dan buat kata sandi backup.
+          </li>
+          <li>Pindahkan file backup (.musebackup) ke HP ini.</li>
+          <li>Pilih file-nya di sini, lalu masukkan kata sandi yang sama.</li>
+        </ol>
+        <p class="panel-text">
+          Akun yang sudah ada akan diperbarui, akun baru ditambahkan, dan
+          daftar grup diganti dengan isi backup.
+        </p>
+
+        <div class="field">
+          <span class="field-label" id="backupFileLabel">File backup</span>
+          <input class="visually-hidden-input" type="file" id="backupFile"
+                 accept=".musebackup,.json,application/json"
+                 aria-labelledby="backupFileLabel backupFileName">
+          <label class="file-picker" for="backupFile">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M14 3H7a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V8z"></path>
+              <path d="M14 3v5h5"></path>
+            </svg>
+            <span id="backupFileName">Pilih file .musebackup / .json</span>
+          </label>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="backupPassphrase">Kata sandi backup</label>
+          <div class="password-row">
+            <input class="text-input" type="password" id="backupPassphrase"
+                   autocomplete="off" autocapitalize="none" spellcheck="false"
+                   placeholder="Kata sandi saat ekspor di Windows">
+            <button type="button" class="button button--tonal password-toggle"
+                    id="togglePassphrase" aria-pressed="false">Lihat</button>
+          </div>
+          <p class="field-hint">Kosongkan hanya jika file backup memang tanpa kata sandi.</p>
+        </div>
+
+        <button type="button" class="button button--primary button--block" id="importButton">
+          Impor sekarang
+        </button>
+      </article>
+
+      <article class="panel">
+        <h3 class="panel-title">Tentang prototipe</h3>
+        <p class="panel-text">
+          Muse Switcher Android v0.1.0 — prototipe awal untuk melihat daftar
+          akun dan grup dari Windows di HP.
+        </p>
+        <ul class="limitations">
+          <li>Satu sesi Muse bersama untuk semua akun di HP ini; login sekali, sesi tersimpan.</li>
+          <li>Penanda “Ada sesi dari Windows” hanya info dari backup, belum login otomatis per akun.</li>
+          <li>Grup hanya tampilan; pesan grup belum bisa dikirim dari HP.</li>
+        </ul>
+      </article>
+
+      <article class="panel panel--danger">
+        <h3 class="panel-title">Hapus data lokal</h3>
+        <p class="panel-text">
+          Menghapus daftar akun dan grup yang tersimpan di HP ini. Data di
+          Windows tidak berubah, dan sesi login Muse di HP juga tidak ikut
+          terhapus.
+        </p>
+        <button type="button" class="button button--danger button--block" id="deleteDataButton">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M4 7h16"></path>
+            <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+            <path d="m6 7 1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"></path>
+            <path d="M10 11v6M14 11v6"></path>
+          </svg>
+          <span>Hapus data lokal</span>
+        </button>
+      </article>
+    </section>
+  </main>
+
+  <!-- FAB: tambah akun manual (tab Akun saja) -->
+  <button type="button" class="fab" id="addAccountFab" aria-label="Tambah akun manual">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
+         stroke-linecap="round" aria-hidden="true" focusable="false">
+      <path d="M12 5v14M5 12h14"></path>
+    </svg>
+  </button>
+
+  <!-- Bottom navigation -->
+  <nav class="bottom-nav" aria-label="Navigasi utama">
+    <div class="bottom-nav-inner" role="tablist">
+      <button type="button" class="nav-tab is-active" id="tab-accounts" role="tab"
+              data-tab="accounts" aria-selected="true" aria-controls="view-accounts">
+        <span class="nav-tab-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <circle cx="12" cy="8" r="4"></circle>
+            <path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"></path>
+          </svg>
+        </span>
+        <span class="nav-tab-label">Akun</span>
+      </button>
+      <button type="button" class="nav-tab" id="tab-groups" role="tab"
+              data-tab="groups" aria-selected="false" aria-controls="view-groups">
+        <span class="nav-tab-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <circle cx="9" cy="8" r="3.5"></circle>
+            <path d="M2.5 20c.6-3.4 3.2-5 6.5-5s5.9 1.6 6.5 5"></path>
+            <path d="M16 5.2a3.5 3.5 0 0 1 0 6.6"></path>
+            <path d="M18.5 15.3c1.7.7 2.7 2.2 3 4.7"></path>
+          </svg>
+        </span>
+        <span class="nav-tab-label">Grup</span>
+      </button>
+      <button type="button" class="nav-tab" id="tab-settings" role="tab"
+              data-tab="settings" aria-selected="false" aria-controls="view-settings">
+        <span class="nav-tab-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M4 7h9M17 7h3"></path>
+            <circle cx="15" cy="7" r="2"></circle>
+            <path d="M4 17h3M11 17h9"></path>
+            <circle cx="9" cy="17" r="2"></circle>
+          </svg>
+        </span>
+        <span class="nav-tab-label">Pengaturan</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Dialog: tambah akun manual -->
+  <dialog class="dialog" id="addAccountDialog" aria-labelledby="addAccountTitle">
+    <form id="addAccountForm" novalidate>
+      <h2 class="dialog-title" id="addAccountTitle">Tambah akun manual</h2>
+      <p class="dialog-text">
+        Akun manual hanya penanda di daftar. Saat dibuka, tetap memakai sesi
+        Muse bersama di HP ini.
+      </p>
+      <div class="field">
+        <label class="field-label" for="manualAlias">Nama / alias</label>
+        <input class="text-input" type="text" id="manualAlias" maxlength="80"
+               autocomplete="off" placeholder="Mis. Akun utama" required>
+      </div>
+      <div class="field">
+        <label class="field-label" for="manualEmail">Email (opsional)</label>
+        <input class="text-input" type="email" id="manualEmail" maxlength="160"
+               autocomplete="off" autocapitalize="none" spellcheck="false"
+               placeholder="nama@email.com">
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="button button--tonal" id="cancelAddAccount">Batal</button>
+        <button type="submit" class="button button--primary">Simpan akun</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog: konfirmasi hapus data lokal -->
+  <dialog class="dialog" id="deleteDataDialog" aria-labelledby="deleteDataTitle">
+    <h2 class="dialog-title" id="deleteDataTitle">Hapus data lokal?</h2>
+    <p class="dialog-text">
+      Daftar akun dan grup di HP ini akan dihapus. Kamu bisa mengimpornya
+      lagi dari Windows kapan saja.
+    </p>
+    <div class="dialog-actions">
+      <button type="button" class="button button--tonal" id="cancelDeleteData">Batal</button>
+      <button type="button" class="button button--danger" id="confirmDeleteData">Ya, hapus</button>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

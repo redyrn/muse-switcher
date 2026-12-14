@@ -1,0 +1,49 @@
+# Muse Switcher Android (prototipe v0)
+
+Versi Android (Tauri 2, "Cara 1") dari muse-switcher: data akun/grup yang
+sama dengan aplikasi Windows, tampilan khusus Android (bukan salinan UI
+Windows), Bahasa Indonesia.
+
+## Yang sudah bisa di v0
+
+- Daftar akun sebagai kartu (avatar inisial, email, chip status), tab
+  **Akun / Grup / Pengaturan** dengan navigasi bawah, tombol tambah akun.
+- **Impor data dari Windows**: file `.musebackup` (backup terenkripsi atau
+  payload sinkronisasi WebDAV, format `muse-switcher-backup-v1`:
+  PBKDF2-HMAC-SHA256 150 ribu iterasi + AES-256-GCM, dibuka dengan kata
+  sandi backup yang sama) atau JSON akun polos. Akun dan grup terbaca;
+  keberadaan cookie per akun ditandai, tapi nilai cookie tidak dipakai.
+- Tambah akun manual (nama + email), tersimpan lokal di HP.
+- Ketuk akun → muse.ai terbuka di dalam aplikasi (WebView anak di bawah
+  bar akun 64px, tombol **Kembali** untuk balik). Login sekali, sesi
+  tersimpan di perangkat.
+
+## Keterbatasan jujur v0
+
+- **Satu sesi bersama.** Tauri 2 di Android tidak mendukung folder data
+  per-WebView (`dataDirectory` tidak didukung di Android) maupun profile
+  identifier, dan Android WebView berbagi satu CookieManager per proses
+  aplikasi. Jadi pindah akun di daftar belum memindah sesi login Muse-nya;
+  semua akun membuka sesi yang sama. Jalan menuju isolasi sungguhan:
+  plugin Kotlin khusus yang menjalankan tiap akun di proses sendiri dengan
+  `WebView.setDataDirectorySuffix()`, atau dukungan profile upstream
+  Tauri/wry di Android.
+- Cookie dari backup Windows belum disuntikkan ke WebView, jadi login
+  pertama di HP tetap manual.
+- Grup hanya ditampilkan; Auto Connected dan chat grup belum ada di Android.
+- APK debug (tanda tangan debug) untuk sideload pribadi, bukan Play Store.
+
+## Build
+
+APK dibangun di GitHub Actions (`.github/workflows/build-android.yml`,
+runner Ubuntu, Java 17, Android SDK/NDK 26.1.10909125, target Rust
+`aarch64-linux-android`):
+
+1. Actions → **Build Android Client** → Run workflow (opsional isi
+   `release_tag` kalau Release-nya sudah ada).
+2. Unduh artifact `muse-switcher-android-debug-apk`, install
+   `Muse-Switcher-Android-<versi>-debug.apk` di HP (izinkan install dari
+   sumber ini).
+
+`src-tauri/gen/android` dibuat di CI (`tauri android init --ci`), tidak
+di-commit. Build Windows tidak disentuh sama sekali.

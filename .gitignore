@@ -11,3 +11,8 @@ icons/AppIcon.iconset/
 icons/dmg-bg.png
 windows/src-tauri/target/
 dist-windows/
+android/src-tauri/target/
+android/src-tauri/gen/
+dist-android/
+
+android/src-tauri/icons/
