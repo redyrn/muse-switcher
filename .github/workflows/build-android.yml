@@ -118,7 +118,7 @@ jobs:
       # Screenshot is uploaded as artifact for visual verification.
       - name: Build x86_64 debug APK for emulator
         working-directory: android
-        run: npx --yes @tauri-apps/cli@2 android build --apk --debug --target x86_64
+        run: npx --yes @tauri-apps/cli@2 android build --apk --debug --target x86_64 --features test-import
 
       # Synthetic backup (150k PBKDF2 iterations, same as Windows) for the
       # emulator import-flow test. Synthetic data + passphrase only.
