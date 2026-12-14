@@ -1653,7 +1653,7 @@ function renderSkillsPluginsStage(): string {
 
     const presetChips = BUILTIN_SKILL_PRESETS.map((p, idx) => {
       const exists = snapshot!.skills.some((s) => s.slug === p.slug);
-      return `<button class="btn xs" data-add-preset-skill="${idx}" ${exists ? "disabled" : ""}>${exists ? "✓" : "+"} ${esc(p.name)}</button>`;
+      return `<button class="btn xs" data-add-preset-skill="${idx}" ${exists ? "disabled" : ""}>${exists ? "✓" : "+"} <span>${esc(p.name)}</span></button>`;
     }).join("");
 
     const groupOpts = snapshot.groupChats
@@ -4270,7 +4270,7 @@ function bindEvents(): void {
     el.onclick = () => {
       const preset = BUILTIN_SKILL_PRESETS[Number(el.dataset.addPresetSkill)];
       if (!preset) return;
-      void runAction(() => api.upsertSkill(preset), `已添加预设技能「${preset.name}」`);
+      void runAction(() => api.upsertSkill(preset), bi(`已添加预设技能「${preset.name}」`, `Added preset skill "${localizeText(preset.name)}"`));
     };
   });
 
