@@ -124,6 +124,7 @@ fn take_test_import(app: AppHandle) -> Result<Option<TestImportRequest>, String>
     dirs.push(PathBuf::from(
       "/sdcard/Android/data/id.redy.museswitcher/files",
     ));
+    dirs.push(PathBuf::from("/data/local/tmp"));
     for dir in dirs {
       eprintln!("[test-import] checking {}", dir.display());
       let backup = dir.join("test-import.musebackup");

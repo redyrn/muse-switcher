@@ -7,8 +7,10 @@ echo "Installing $APK"
 test -n "$APK"
 adb install -r "$APK"
 adb shell mkdir -p /sdcard/Android/data/id.redy.museswitcher/files
-adb push synthetic-backup.musebackup /sdcard/Android/data/id.redy.museswitcher/files/test-import.musebackup
-adb push synthetic-passphrase.txt /sdcard/Android/data/id.redy.museswitcher/files/test-import.passphrase.txt
+adb push synthetic-backup.musebackup /data/local/tmp/test-import.musebackup
+adb shell chmod 644 /data/local/tmp/test-import.musebackup
+adb push synthetic-passphrase.txt /data/local/tmp/test-import.passphrase.txt
+adb shell chmod 644 /data/local/tmp/test-import.passphrase.txt
 adb logcat -c
 adb shell "run-as id.redy.museswitcher mkdir -p files" || true
 adb shell "run-as id.redy.museswitcher cp /sdcard/Android/data/id.redy.museswitcher/files/test-import.musebackup files/test-import.musebackup" || echo run-as-copy-backup-failed
