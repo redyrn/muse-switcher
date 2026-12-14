@@ -30,11 +30,14 @@ use serde_json::Value;
 use sha2::Sha256;
 use std::fs;
 use std::path::PathBuf;
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Position, Size};
+use tauri::{AppHandle, Manager};
+#[cfg(desktop)]
+use tauri::{LogicalPosition, LogicalSize, Position, Size};
 
 const BACKUP_FORMAT: &str = "muse-switcher-backup-v1";
 const MUSE_WEBVIEW_LABEL: &str = "muse";
 /// Height of the frontend account bar shown above the muse.ai child webview.
+#[cfg(desktop)]
 const TOP_BAR_LOGICAL_PX: f64 = 64.0;
 
 // ---------------------------------------------------------------- state file
@@ -248,9 +251,10 @@ fn import_backup(content: String, passphrase: String) -> Result<ImportResult, St
 
 // ------------------------------------------------------------ muse.ai view
 
+#[cfg(desktop)]
 fn muse_bounds(app: &AppHandle) -> Result<(LogicalPosition<f64>, LogicalSize<f64>), String> {
   let window = app
-    .get_window("main")
+    .get_webview_window("main")
     .ok_or_else(|| "Jendela utama tidak ditemukan".to_string())?;
   let scale = window.scale_factor().unwrap_or(1.0);
   let size = window
@@ -263,10 +267,20 @@ fn muse_bounds(app: &AppHandle) -> Result<(LogicalPosition<f64>, LogicalSize<f64
   ))
 }
 
-/// Open (or re-show) muse.ai in a child webview below the 64px account bar.
-/// One shared session for the whole app — see module docs.
+/// Open (or re-show) muse.ai. One shared session — see module docs.
+///
+/// Desktop: child webview below the 64px account bar (`Window::add_child`,
+/// unstable multiwebview). Mobile (Android/iOS): `add_child` does not exist
+/// (`#[cfg(all(desktop, feature = "unstable"))]` in tauri), so muse.ai opens
+/// in its own `WebviewWindow` (separate activity on Android); hide/show keeps
+/// the page and session alive exactly like the desktop child webview.
 #[tauri::command]
 fn open_muse(app: AppHandle) -> Result<(), String> {
+  open_muse_impl(app)
+}
+
+#[cfg(desktop)]
+fn open_muse_impl(app: AppHandle) -> Result<(), String> {
   let (pos, size) = muse_bounds(&app)?;
   if let Some(wv) = app.get_webview(MUSE_WEBVIEW_LABEL) {
     let _ = wv.set_position(Position::Logical(pos));
@@ -290,11 +304,33 @@ fn open_muse(app: AppHandle) -> Result<(), String> {
   Ok(())
 }
 
+#[cfg(mobile)]
+fn open_muse_impl(app: AppHandle) -> Result<(), String> {
+  if let Some(win) = app.get_webview_window(MUSE_WEBVIEW_LABEL) {
+    win.show().map_err(|e| format!("Gagal menampilkan Muse: {e}"))?;
+    let _ = win.set_focus();
+    return Ok(());
+  }
+  let url = url::Url::parse("https://muse.ai/").expect("static url");
+  tauri::WebviewWindowBuilder::new(&app, MUSE_WEBVIEW_LABEL, tauri::WebviewUrl::External(url))
+    .title("Muse")
+    .focused(true)
+    .build()
+    .map_err(|e| format!("Gagal membuka Muse di dalam aplikasi: {e}"))?;
+  Ok(())
+}
+
 /// Hide muse.ai (page + session stay alive for the next open).
 #[tauri::command]
 fn close_muse(app: AppHandle) -> Result<(), String> {
+  #[cfg(desktop)]
   if let Some(wv) = app.get_webview(MUSE_WEBVIEW_LABEL) {
     wv.hide()
+      .map_err(|e| format!("Gagal menyembunyikan Muse: {e}"))?;
+  }
+  #[cfg(mobile)]
+  if let Some(win) = app.get_webview_window(MUSE_WEBVIEW_LABEL) {
+    win.hide()
       .map_err(|e| format!("Gagal menyembunyikan Muse: {e}"))?;
   }
   Ok(())
@@ -306,8 +342,12 @@ fn close_muse(app: AppHandle) -> Result<(), String> {
 pub fn run() {
   tauri::Builder::default()
     .setup(|app| {
-      // Keep the muse.ai child webview glued below the account bar on
-      // rotation / resize.
+      // Desktop only: keep the muse.ai child webview glued below the
+      // account bar on resize. On mobile muse.ai is its own fullscreen
+      // WebviewWindow/activity, so there are no bounds to maintain.
+      #[cfg(mobile)]
+      let _ = &app;
+      #[cfg(desktop)]
       if let Some(window) = app.get_window("main") {
         let handle = app.handle().clone();
         window.on_window_event(move |event| {
