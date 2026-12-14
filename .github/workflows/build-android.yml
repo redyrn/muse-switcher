@@ -71,23 +71,101 @@ jobs:
         working-directory: android
         run: npx --yes @tauri-apps/cli@2 android init --ci
 
-      # Debug build = installable APK signed with the debug key (sideload prototype).
+      # Signing: if the ANDROID_KEYSTORE_* secrets exist, produce a signed
+      # RELEASE APK (minified, stable signature -> installs over previous
+      # builds). Without secrets, fall back to a debug APK so CI never
+      # breaks; the size-optimized Rust profile still applies either way.
+      # Secrets (never commit the keystore or passwords to this public repo):
+      #   ANDROID_KEYSTORE_BASE64   base64 of the .jks keystore file
+      #   ANDROID_KEYSTORE_PASSWORD keystore password
+      #   ANDROID_KEY_ALIAS         key alias inside the keystore
+      #   ANDROID_KEY_PASSWORD      key password
+      - name: Configure release signing (if secrets present)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "No signing secrets; will build debug APK."
+            echo "ANDROID_BUILD_TYPE=debug" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          gen="android/src-tauri/gen/android"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$gen/keystore.jks"
+          cat > "$gen/keystore.properties" <<EOF
+          storeFile=../keystore.jks
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+          python3 - <<'PYEOF'
+          import pathlib, sys
+          f = pathlib.Path("android/src-tauri/gen/android/app/build.gradle.kts")
+          s = f.read_text()
+          if "keystore.properties" not in s:
+              header = (
+                  "import java.io.FileInputStream\n"
+                  "import java.util.Properties\n\n"
+                  "val keystorePropertiesFile = rootProject.file(\"keystore.properties\")\n"
+                  "val keystoreProperties = Properties()\n"
+                  "if (keystorePropertiesFile.exists()) {\n"
+                  "    keystoreProperties.load(FileInputStream(keystorePropertiesFile))\n"
+                  "}\n\n"
+              )
+              s = header + s
+              signing = (
+                  "    signingConfigs {\n"
+                  "        create(\"release\") {\n"
+                  "            keyAlias = keystoreProperties[\"keyAlias\"] as String\n"
+                  "            keyPassword = keystoreProperties[\"keyPassword\"] as String\n"
+                  "            storeFile = file(keystoreProperties[\"storeFile\"] as String)\n"
+                  "            storePassword = keystoreProperties[\"storePassword\"] as String\n"
+                  "        }\n"
+                  "    }\n"
+              )
+              anchor = "    buildTypes {"
+              if anchor not in s:
+                  sys.exit("build.gradle.kts: buildTypes anchor not found; cannot patch signing")
+              s = s.replace(anchor, signing + anchor, 1)
+          # Ensure release build is minified, resource-shrunk and signed.
+          if 'signingConfig = signingConfigs.getByName("release")' not in s:
+              import re
+              m = re.search(r'(getByName\("release"\) \{)', s)
+              if not m:
+                  sys.exit("build.gradle.kts: release buildType anchor not found; cannot patch signing")
+              inject = (m.group(1) + "\n"
+                        "            isMinifyEnabled = true\n"
+                        "            isShrinkResources = true\n"
+                        '            signingConfig = signingConfigs.getByName("release")')
+              s = s[:m.start()] + inject + s[m.end():]
+          f.write_text(s)
+          print("build.gradle.kts patched for release signing + minify")
+          PYEOF
+          echo "ANDROID_BUILD_TYPE=release" >> "$GITHUB_ENV"
+
       # aarch64 covers essentially all modern phones.
-      - name: Build debug APK
+      - name: Build APK
         working-directory: android
-        run: npx --yes @tauri-apps/cli@2 android build --apk --debug --target aarch64
+        run: |
+          if [ "$ANDROID_BUILD_TYPE" = "release" ]; then
+            npx --yes @tauri-apps/cli@2 android build --apk --target aarch64
+          else
+            npx --yes @tauri-apps/cli@2 android build --apk --debug --target aarch64
+          fi
 
       - name: Package standardized APK & checksum
         run: |
           ver="$(node -p "require('./android/src-tauri/tauri.conf.json').version")"
-          apk="$(find android/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -path '*debug*' | head -n 1)"
+          apk="$(find android/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -path "*${ANDROID_BUILD_TYPE}*" | head -n 1)"
           if [ -z "$apk" ]; then
-            echo "Debug APK not found; outputs tree:"
+            echo "APK (${ANDROID_BUILD_TYPE}) not found; outputs tree:"
             find android/src-tauri/gen/android/app/build/outputs -type f | head -n 50
             exit 1
           fi
           mkdir -p dist-android
-          out="dist-android/Muse-Switcher-Android-${ver}-debug.apk"
+          out="dist-android/Muse-Switcher-Android-${ver}-${ANDROID_BUILD_TYPE}.apk"
           cp "$apk" "$out"
           (cd dist-android && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
           ls -lh dist-android
@@ -95,7 +173,7 @@ jobs:
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: muse-switcher-android-debug-apk
+          name: muse-switcher-android-apk
           path: dist-android/*
           if-no-files-found: error
 
