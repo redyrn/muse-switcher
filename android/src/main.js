@@ -44,6 +44,8 @@
   var currentTab = 'accounts';
   var openAccountId = null;
   var importing = false;
+  var backupContentCache = null; // dibaca segera saat file dipilih (izin URI Android bisa kedaluwarsa)
+  var backupFileNameCache = '';
 
   function asString(value) {
     return typeof value === 'string' ? value : '';
@@ -517,11 +519,11 @@
     if (importing) return;
     var fileInput = $('backupFile');
     var file = fileInput.files && fileInput.files[0];
-    if (!file) {
-      showToast('Pilih file backup dulu.');
+    if (!backupContentCache) {
+      showToast(file ? 'File belum selesai dibaca, coba pilih ulang file-nya.' : 'Pilih file backup dulu.');
       return;
     }
-    if (file.size > MAX_BACKUP_BYTES) {
+    if (backupContentCache.length > MAX_BACKUP_BYTES) {
       showToast('File backup terlalu besar (maksimal 50 MB).');
       return;
     }
@@ -533,8 +535,7 @@
     var passphrase = $('backupPassphrase').value;
     setImporting(true);
 
-    file
-      .text()
+    Promise.resolve(backupContentCache)
       .then(function (content) {
         return invoke('import_backup', { content: content, passphrase: passphrase });
       })
@@ -544,6 +545,8 @@
           render();
           $('backupPassphrase').value = '';
           fileInput.value = '';
+          backupContentCache = null;
+          backupFileNameCache = '';
           $('backupFileName').textContent = 'Pilih file .musebackup / .json';
           document.querySelector('.file-picker').classList.remove('has-file');
           showToast(
@@ -601,10 +604,32 @@
 
     $('backupFile').addEventListener('change', function (event) {
       var file = event.target.files && event.target.files[0];
+      backupContentCache = null;
+      backupFileNameCache = file ? file.name : '';
       $('backupFileName').textContent = file
         ? file.name
         : 'Pilih file .musebackup / .json';
-      document.querySelector('.file-picker').classList.toggle('has-file', Boolean(file));
+      document.querySelector('.file-picker').classList.toggle('has-file', !!file);
+      if (!file) return;
+      if (file.size > MAX_BACKUP_BYTES) {
+        showToast('File backup terlalu besar (maksimal 50 MB).');
+        return;
+      }
+      // Baca SEKARANG selagi izin file masih segar; di Android WebView,
+      // referensi file bisa kedaluwarsa sebelum tombol Impor ditekan.
+      var read = file.text
+        ? file.text()
+        : new Promise(function (resolve, reject) {
+            var reader = new FileReader();
+            reader.onload = function () { resolve(String(reader.result || '')); };
+            reader.onerror = function () { reject(reader.error); };
+            reader.readAsText(file);
+          });
+      read.then(function (content) {
+        if (backupFileNameCache === file.name) backupContentCache = content;
+      }).catch(function () {
+        showToast('File tidak bisa dibaca. Coba salin file ke folder Download lalu pilih dari sana.');
+      });
     });
 
     $('togglePassphrase').addEventListener('click', function () {
