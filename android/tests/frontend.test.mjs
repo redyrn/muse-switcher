@@ -45,7 +45,7 @@ test('user data is never rendered via innerHTML', () => {
 // real import path, otherwise the emulator proof means nothing.
 test('test import hook is debug-only in Rust (release returns None)', () => {
   assert.match(libRs, /fn take_test_import/);
-  assert.match(libRs, /#\[cfg\(not\(debug_assertions\)\)\]/);
+  assert.match(libRs, /#\[cfg\(not\(any\(debug_assertions, feature = "test-import"\)\)\)\]/);
   assert.match(libRs, /test-import\.musebackup/);
 });
 
