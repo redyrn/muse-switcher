@@ -178,6 +178,65 @@ pub fn parse_payload(payload: &Value, source: &str) -> Result<ImportResult, Stri
   })
 }
 
+
+/// Encrypt a payload into a Windows-format envelope. Exists for tests and
+/// the synthetic-backup generator (emulator import-flow test); the app
+/// itself only decrypts. Salt/IV are fixed synthetic constants — NEVER use
+/// this to protect real data.
+pub fn encrypt_backup_envelope(
+  payload: &Value,
+  passphrase: &str,
+  iterations: u32,
+) -> Result<Value, String> {
+  let salt = [7u8; 16];
+  let iv = [3u8; 12];
+  let mut key = [0u8; 32];
+  pbkdf2::<Hmac<Sha256>>(passphrase.as_bytes(), &salt, iterations, &mut key)
+    .map_err(|_| "Gagal menyiapkan enkripsi uji")?;
+  let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "Gagal menyiapkan enkripsi uji")?;
+  let plain = serde_json::to_vec(payload).map_err(|_| "Payload uji tidak valid")?;
+  let combined = cipher
+    .encrypt(Nonce::from_slice(&iv), plain.as_ref())
+    .map_err(|_| "Gagal mengenkripsi payload uji")?;
+  let (ct, tag) = combined.split_at(combined.len() - 16);
+  Ok(serde_json::json!({
+    "format": BACKUP_FORMAT,
+    "version": 1,
+    "kdf": "PBKDF2-HMAC-SHA256",
+    "iterations": iterations,
+    "cipher": "AES-256-GCM",
+    "salt": B64.encode(salt),
+    "iv": B64.encode(iv),
+    "tag": B64.encode(tag),
+    "ciphertext": B64.encode(ct),
+    "createdAtMs": 0,
+    "summary": {}
+  }))
+}
+
+/// Synthetic payload for tests / emulator import-flow test. The alias is
+/// asserted in the emulator UI hierarchy dump, so keep it stable.
+pub const SYNTHETIC_ACCOUNT_ALIAS: &str = "Akun Uji Emulator";
+
+pub fn synthetic_payload() -> Value {
+  serde_json::json!({
+    "accounts": [
+      {"id": "uji-1", "alias": SYNTHETIC_ACCOUNT_ALIAS,
+       "email": "uji@example.invalid", "displayName": SYNTHETIC_ACCOUNT_ALIAS,
+       "authState": "ready"},
+      {"id": "uji-2", "alias": "Akun Uji Kedua",
+       "email": "uji2@example.invalid", "authState": "idle"}
+    ],
+    "accountCookies": {
+      "uji-1": [{"name": "session", "value": "synthetic"}],
+      "uji-2": []
+    },
+    "groupChats": [
+      {"id": "grp-uji", "name": "Grup Uji Emulator", "members": ["uji-1", "uji-2"]}
+    ]
+  })
+}
+
 pub fn import_backup_blocking(content: String, passphrase: String) -> Result<ImportResult, String> {
   let value: Value =
     serde_json::from_str(&content).map_err(|_| "File tidak bisa dibaca (bukan JSON valid)")?;
@@ -223,28 +282,7 @@ mod tests {
   /// Build a Windows-format envelope with the identical crypto stack.
   /// Low iteration count (floor is 10_000 in decrypt) keeps tests fast.
   fn encrypt_envelope(payload: &Value, passphrase: &str) -> Value {
-    let salt = [7u8; 16];
-    let iv = [3u8; 12];
-    let iterations = 10_000u32;
-    let mut key = [0u8; 32];
-    pbkdf2::<Hmac<Sha256>>(passphrase.as_bytes(), &salt, iterations, &mut key).unwrap();
-    let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
-    let plain = serde_json::to_vec(payload).unwrap();
-    let combined = cipher.encrypt(Nonce::from_slice(&iv), plain.as_ref()).unwrap();
-    let (ct, tag) = combined.split_at(combined.len() - 16);
-    json!({
-      "format": BACKUP_FORMAT,
-      "version": 1,
-      "kdf": "PBKDF2-HMAC-SHA256",
-      "iterations": iterations,
-      "cipher": "AES-256-GCM",
-      "salt": B64.encode(salt),
-      "iv": B64.encode(iv),
-      "tag": B64.encode(tag),
-      "ciphertext": B64.encode(ct),
-      "createdAtMs": 0,
-      "summary": {}
-    })
+    encrypt_backup_envelope(payload, passphrase, 10_000).unwrap()
   }
 
   #[test]
@@ -322,5 +360,20 @@ mod tests {
     let env = json!({"format": BACKUP_FORMAT, "salt": "AA=="});
     let err = decrypt_backup_envelope(&env, "kata-sandi-uji").unwrap_err();
     assert!(err.contains("tidak lengkap"), "unexpected error: {err}");
+  }
+
+  #[test]
+  fn synthetic_backup_round_trip_at_windows_iterations() {
+    // Same payload + iteration count the emulator import-flow test uses,
+    // so the generated .musebackup is proven importable before CI pushes
+    // it to the emulator.
+    let env = encrypt_backup_envelope(&synthetic_payload(), "kata-sandi-uji-emulator", 150_000)
+      .unwrap();
+    let content = serde_json::to_string(&env).unwrap();
+    let result = import_backup_blocking(content, "kata-sandi-uji-emulator".into()).unwrap();
+    assert_eq!(result.accounts.len(), 2);
+    assert_eq!(result.accounts[0].alias, SYNTHETIC_ACCOUNT_ALIAS);
+    assert_eq!(result.groups.len(), 1);
+    assert_eq!(result.groups[0].name, "Grup Uji Emulator");
   }
 }

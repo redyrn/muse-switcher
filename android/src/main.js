@@ -586,6 +586,31 @@
     showToast('Data lokal di HP ini sudah dihapus.');
   }
 
+
+  /* ---------------- Tes impor emulator (debug saja) ----------------
+   * Backend `take_test_import` hanya aktif di build debug (CI emulator):
+   * release selalu mengembalikan null, jadi jalur ini tidak pernah jalan
+   * di APK yang dirilis. Kalau CI menaruh backup sintetis, impornya
+   * dijalankan lewat runImport() yang sama persis dengan impor manual
+   * (merge, render, simpan), bukan jalur pintas. */
+
+  function checkTestImport() {
+    if (!tauriInvoke) return;
+    invoke('take_test_import')
+      .then(function (request) {
+        if (!request || !request.content) return;
+        backupContentCache = request.content;
+        backupFileNameCache = 'test-import.musebackup';
+        $('backupFileName').textContent = 'test-import.musebackup';
+        document.querySelector('.file-picker').classList.add('has-file');
+        $('backupPassphrase').value = request.passphrase || '';
+        runImport();
+      })
+      .catch(function () {
+        /* Hook tes tidak tersedia: abaikan, aplikasi jalan normal. */
+      });
+  }
+
   /* ---------------- Wiring ---------------- */
 
   function wireEvents() {
@@ -667,6 +692,7 @@
     .then(function (loaded) {
       state = loaded;
       render();
+      checkTestImport();
     })
     .catch(function () {
       state = sanitizeState(null);

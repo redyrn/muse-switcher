@@ -81,6 +81,70 @@ async fn import_backup(
   .map_err(|_| "Impor gagal dijalankan".to_string())?
 }
 
+
+// ------------------------------------------------- emulator import-flow test
+//
+// Debug-only test hook (Testing gate): CI pushes a SYNTHETIC backup +
+// passphrase file into the app-specific external files dir
+// (/sdcard/Android/data/id.redy.museswitcher/files/test-import.musebackup
+// and test-import.passphrase.txt), launches the debug build, and the
+// frontend runs the REAL import path (runImport -> import_backup ->
+// merge/render/save) with them. CI then asserts the synthetic account
+// alias appears in the UI hierarchy dump + screenshot.
+//
+// Release builds: `take_test_import` always returns None
+// (#[cfg(not(debug_assertions))]), so the hook can never trigger in the
+// shipped APK. Files are deleted after reading so a relaunch does not
+// re-import.
+
+#[derive(serde::Serialize)]
+struct TestImportRequest {
+  content: String,
+  passphrase: String,
+}
+
+#[tauri::command]
+fn take_test_import(app: AppHandle) -> Result<Option<TestImportRequest>, String> {
+  #[cfg(not(debug_assertions))]
+  {
+    let _ = &app;
+    Ok(None)
+  }
+  #[cfg(debug_assertions)]
+  {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(dir) = app.path().app_data_dir() {
+      dirs.push(dir);
+    }
+    // App-specific external files dir: writable via adb push in CI,
+    // readable by the app without any storage permission.
+    dirs.push(PathBuf::from(
+      "/storage/emulated/0/Android/data/id.redy.museswitcher/files",
+    ));
+    dirs.push(PathBuf::from(
+      "/sdcard/Android/data/id.redy.museswitcher/files",
+    ));
+    for dir in dirs {
+      let backup = dir.join("test-import.musebackup");
+      if !backup.exists() {
+        continue;
+      }
+      let pass_file = dir.join("test-import.passphrase.txt");
+      let content = fs::read_to_string(&backup)
+        .map_err(|e| format!("Test import: gagal membaca {}: {e}", backup.display()))?;
+      let passphrase = fs::read_to_string(&pass_file)
+        .map_err(|e| format!("Test import: gagal membaca {}: {e}", pass_file.display()))?;
+      let _ = fs::remove_file(&backup);
+      let _ = fs::remove_file(&pass_file);
+      return Ok(Some(TestImportRequest {
+        content,
+        passphrase: passphrase.trim().to_string(),
+      }));
+    }
+    Ok(None)
+  }
+}
+
 // ------------------------------------------------------------ muse.ai view
 
 #[cfg(desktop)]
@@ -199,6 +263,7 @@ pub fn run() {
       load_state,
       save_state,
       import_backup,
+      take_test_import,
       open_muse,
       close_muse
     ])

@@ -40,3 +40,20 @@ test('decrypt runs off the main thread (spawn_blocking)', () => {
 test('user data is never rendered via innerHTML', () => {
   assert.doesNotMatch(mainJs, /\.innerHTML\s*=/);
 });
+
+// Emulator import-flow test hook: must stay debug-only and must reuse the
+// real import path, otherwise the emulator proof means nothing.
+test('test import hook is debug-only in Rust (release returns None)', () => {
+  assert.match(libRs, /fn take_test_import/);
+  assert.match(libRs, /#\[cfg\(not\(debug_assertions\)\)\]/);
+  assert.match(libRs, /test-import\.musebackup/);
+});
+
+test('frontend test import reuses real runImport path', () => {
+  const hook = mainJs.slice(mainJs.indexOf('function checkTestImport'));
+  assert.match(hook, /take_test_import/);
+  assert.match(hook, /backupContentCache = request\.content/);
+  assert.match(hook, /runImport\(\)/);
+  // Hook runs only after state load, so merge is not overwritten.
+  assert.match(mainJs, /state = loaded;\s*\n\s*render\(\);\s*\n\s*checkTestImport\(\);/);
+});

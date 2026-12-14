@@ -94,7 +94,18 @@ Sesuai blueprint workflow, APK tidak boleh dirilis sebelum lolos Testing:
 3. **Smoke test emulator** di CI: APK debug x86_64 diinstall di emulator
    Android API 34, aplikasi diluncurkan, proses harus tetap hidup tanpa
    crash di logcat; screenshot diupload sebagai artifact.
-4. **Gerbang ukuran APK**: build gagal bila APK rilis > 20 MB
+4. **Tes alur impor di emulator** di CI: backup **sintetis** (format sama
+   persis, PBKDF2 150 ribu iterasi, dibuat generator
+   `android/backup-core/examples/make_synthetic_backup.rs`, data dan kata
+   sandi contoh saja) di-push ke folder eksternal aplikasi, lalu build
+   debug mengimpornya lewat jalur impor asli (`runImport` → `import_backup`
+   → merge/render/simpan) melalui hook `take_test_import` yang **hanya
+   aktif di build debug** (release selalu mengembalikan `null`). CI
+   memeriksa alias akun sintetis muncul di dump hierarki UI dan mengupload
+   screenshot sebelum/sesudah impor sebagai bukti; tidak muncul = build
+   gagal. Yang tidak dicakup tes ini: file picker native per merek HP
+   (mengemudikannya via adb rapuh), itu tetap konfirmasi manual di HP.
+5. **Gerbang ukuran APK**: build gagal bila APK rilis > 20 MB
    (APK debug 119 MB tidak boleh terulang).
 
 Job `test` di `.github/workflows/build-android.yml` wajib hijau sebelum

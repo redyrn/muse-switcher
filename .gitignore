@@ -18,3 +18,10 @@ dist-android/
 android/src-tauri/icons/
 android/backup-core/target/
 android/backup-core/Cargo.lock
+
+# Emulator import-flow test artifacts (generated in CI)
+synthetic-backup.musebackup
+synthetic-passphrase.txt
+emulator-screenshot.png
+emulator-import-screenshot.png
+ui-dump.xml
