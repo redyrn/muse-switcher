@@ -1015,10 +1015,107 @@ pub const WAKE_GROUP_WEBVIEW_JS: &str = r####"  (() => {
       document.dispatchEvent(new Event('visibilitychange'));
       window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
       const txt = (document.body && document.body.innerText) || '';
-      const connecting = /(?:正在连接|连接中|Connecting|Reconnecting|离线|重连中)/i.test(txt.slice(0, 600));
+      const connecting = /(?:正在连接|连接中|正在预热|预热中|Connecting|Reconnecting|Warming\s*up|离线|重连中)/i.test(txt.slice(0, 600));
       return JSON.stringify({ connecting });
     } catch (_) {
       return JSON.stringify({ connecting: false });
+    }
+  })();"####;
+
+/// Auto Connected readiness probe: classifies the account page without sending
+/// anything. Returns JSON { status, composerEnabled, statusText } where status is
+/// cold | loading | warming | ready | working | needs_auth | error.
+/// Warming up / Connecting / Reconnecting / disconnected text never reads as ready;
+/// ready requires a usable composer and no warming/connecting indicator.
+pub const AUTO_CONNECTED_PROBE_JS: &str = r####"  (() => {
+    const out = (status, composerEnabled, statusText) =>
+      JSON.stringify({ status, composerEnabled: Boolean(composerEnabled), statusText: statusText || '' });
+    try {
+      const isVis = (el, minW = 16, minH = 12) => {
+        if (!el || !el.isConnected) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < minW || r.height < minH) return false;
+        let cur = el;
+        for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++) {
+          try {
+            const st = getComputedStyle(cur);
+            if (st.display === 'none' || st.visibility === 'hidden') return false;
+            const op = parseFloat(st.opacity);
+            if (!Number.isNaN(op) && op < 0.05) return false;
+          } catch (_) {}
+          cur = cur.parentElement;
+        }
+        return true;
+      };
+
+      if ((typeof window.__museHasPendingApproval === 'function' && window.__museHasPendingApproval())
+          || (typeof window.__museFindAuthPrompt === 'function' && window.__museFindAuthPrompt())) {
+        return out('needs_auth', false, 'needs_auth');
+      }
+      const path = (location.pathname || '').toLowerCase();
+      const loginInputs = document.querySelectorAll('input[type="password"], input[type="email"]');
+      let hasLoginForm = false;
+      for (const inp of loginInputs) { if (isVis(inp, 40, 18)) { hasLoginForm = true; break; } }
+      if (hasLoginForm || /^\/(login|signin|signup|auth)\b/.test(path)
+          || (window.__museAuthCheck && window.__museAuthCheck.status === 'invalid')) {
+        return out('needs_auth', false, 'logged_out');
+      }
+      if (/^\/blocked\b/.test(path)) return out('error', false, 'blocked');
+
+      // Usable composer (same shape the group-send script looks for).
+      let composerEnabled = false;
+      const composerCandidates = document.querySelectorAll(
+        'textarea, [contenteditable="true"], [role="textbox"]'
+      );
+      for (const el of composerCandidates) {
+        if (el.disabled || el.readOnly) continue;
+        if (el.getAttribute('aria-disabled') === 'true') continue;
+        if (el.getAttribute('contenteditable') === 'false') continue;
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        if (type === 'hidden' || type === 'password' || type === 'email' || type === 'search') continue;
+        const ph = ((el.getAttribute('placeholder') || el.getAttribute('aria-label') || '') + '').toLowerCase();
+        if (/\b(search|filter)\b|搜索|筛选/.test(ph)) continue;
+        if (isVis(el, 80, 16)) { composerEnabled = true; break; }
+      }
+
+      // Status indicators only (header / status elements / page head), never chat
+      // history, so a message mentioning "Warming up" cannot fake a state.
+      const statusBits = [];
+      const statusEls = document.querySelectorAll(
+        '[data-hatch-status], [data-agent-status], header, [class*="status" i]'
+      );
+      for (const el of statusEls) {
+        const t = ((el.getAttribute && (el.getAttribute('data-hatch-status') || el.getAttribute('data-agent-status'))) || el.textContent || '')
+          .replace(/\s+/g, ' ').trim();
+        if (t && t.length <= 120) statusBits.push(t);
+        if (statusBits.length >= 12) break;
+      }
+      const bodyHead = ((document.body && document.body.innerText) || '').slice(0, 600);
+      const statusText = statusBits.join(' · ').slice(0, 160);
+      const haystack = statusBits.join('\n') + '\n' + bodyHead;
+
+      const warmingRe = /(?:Warming\s*up|正在预热|预热中)/i;
+      const connectingRe = /(?:Connecting|Reconnecting|Disconnected|Offline|正在连接|连接中|重连中|离线|已断开)/i;
+      if (warmingRe.test(haystack)) return out('warming', composerEnabled, statusText || 'Warming up');
+      if (connectingRe.test(haystack)) return out('warming', composerEnabled, statusText || 'Connecting');
+
+      const stopBtn = Array.from(document.querySelectorAll('button[aria-label*="停止"], button[aria-label*="Stop" i], button[data-testid*="stop" i], [aria-busy="true"]'))
+        .some((el) => isVis(el, 12, 12));
+      const hatchBusy = Array.from(document.querySelectorAll('[data-hatch-status], [data-agent-status], [class*="thinking" i], [class*="working" i]'))
+        .some((el) => {
+          if (!isVis(el, 8, 8)) return false;
+          const st = ((el.getAttribute('data-hatch-status') || el.getAttribute('data-agent-status') || el.textContent || '') + '').toLowerCase();
+          return /work|think|search|run|generat|stream|busy|思考|工作中|搜索中|生成中|处理中/.test(st);
+        });
+      if (stopBtn || hatchBusy) return out('working', composerEnabled, statusText || 'working');
+
+      if (document.readyState === 'loading') return out('loading', composerEnabled, statusText);
+      if (!composerEnabled) return out('loading', false, statusText);
+      // Composer usable and no warming/connecting/working indicator: the agent is
+      // idle-connected and can accept a group message.
+      return out('ready', true, statusText || 'Idle');
+    } catch (err) {
+      return out('error', false, String(err && (err.message || err)).slice(0, 120));
     }
   })();"####;
 

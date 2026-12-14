@@ -2276,6 +2276,29 @@ code {
   background: #16a34a;
   box-shadow: 0 0 0 2px var(--panel-bg);
 }
+.top-icon-btn.has-ac-dot-ready,
+.top-icon-btn.has-ac-dot-pending,
+.top-icon-btn.has-ac-dot-error {
+  position: relative;
+}
+.top-icon-btn.has-ac-dot-ready::after,
+.top-icon-btn.has-ac-dot-pending::after,
+.top-icon-btn.has-ac-dot-error::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  box-shadow: 0 0 0 2px var(--panel-bg);
+}
+.top-icon-btn.has-ac-dot-ready::after { background: var(--online); }
+.top-icon-btn.has-ac-dot-pending::after {
+  background: var(--warn);
+  animation: warnPulse 1.4s ease-in-out infinite;
+}
+.top-icon-btn.has-ac-dot-error::after { background: var(--danger); }
 
 .relay-qr-wrap {
   display: flex;

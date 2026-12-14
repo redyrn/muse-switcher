@@ -202,6 +202,10 @@ export const ICO = {
     `<rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="12" y1="4" x2="12" y2="20"/>`,
     15
   ),
+  autoConnected: svg(
+    `<circle cx="12" cy="12" r="2"/><path d="M7.5 7.5a6.36 6.36 0 0 0 0 9"/><path d="M16.5 7.5a6.36 6.36 0 0 1 0 9"/><path d="M4.6 4.6a10.46 10.46 0 0 0 0 14.8"/><path d="M19.4 4.6a10.46 10.46 0 0 1 0 14.8"/>`,
+    18
+  ),
   swap: svg(
     `<path d="M8 7h12m0 0-3-3m3 3-3 3"/><path d="M16 17H4m0 0 3 3m-3-3 3-3"/>`,
     13

@@ -1,8 +1,14 @@
 import qrcode from "qrcode-generator";
 import { formatRemainingExpiry } from "../shared/quota";
+import {
+  autoConnectedDotState,
+  normalizeAutoConnectedSettings,
+} from "../shared/auto-connected";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
   AppSection,
+  AutoConnectedAccountState,
+  AutoConnectedSettings,
   DownloadItemRecord,
   ExternalAgentKind,
   GroupChatRecord,
@@ -202,6 +208,54 @@ function bi(zh: string, en: string): string {
   return resolveLang(languagePref) === "en-US" ? en : zh;
 }
 
+// ------------------------------------------------------------------ Auto Connected
+
+function getAutoConnectedSettings(): AutoConnectedSettings {
+  return normalizeAutoConnectedSettings(
+    snapshot?.settings.autoConnected,
+    snapshot?.accounts.map((a) => a.id)
+  );
+}
+
+function getAutoConnectedState(accountId: string): AutoConnectedAccountState | null {
+  return (snapshot?.autoConnectedStates || []).find((st) => st.accountId === accountId) || null;
+}
+
+function autoConnectedStatusLabel(status: string): string {
+  switch (status) {
+    case "ready":
+      return bi("已就绪", "Ready");
+    case "working":
+      return bi("工作中", "Working");
+    case "warming":
+      return bi("预热中", "Warming up");
+    case "loading":
+      return bi("加载中", "Loading");
+    case "cold":
+      return bi("待唤醒", "Cold");
+    case "needs_auth":
+      return bi("待授权", "Needs sign-in");
+    case "error":
+      return bi("异常", "Error");
+    default:
+      return status;
+  }
+}
+
+function autoConnectedBadgeCls(status: string): string {
+  if (status === "ready" || status === "working") return "ok";
+  if (status === "needs_auth" || status === "error") return "danger";
+  return "warn";
+}
+
+function patchAutoConnected(patch: Partial<AutoConnectedSettings>): void {
+  const next = normalizeAutoConnectedSettings(
+    { ...getAutoConnectedSettings(), ...patch },
+    snapshot?.accounts.map((a) => a.id)
+  );
+  void runAction(() => api.updateSettings({ autoConnected: next }));
+}
+
 function saveSharedCapabilities(): void {
   try {
     localStorage.setItem(CAP_STORAGE_KEY, JSON.stringify(sharedCapabilities));
@@ -323,6 +377,9 @@ type ModalState =
     }
   | {
       kind: "downloads";
+    }
+  | {
+      kind: "auto_connected";
     }
   | {
       kind: "tasks";
@@ -717,6 +774,24 @@ function renderTopBar(): string {
   );
   const pendingAuthCount = snapshot.accounts.filter((a) => pendingAuthIds.has(a.id)).length;
 
+  const acSettings = getAutoConnectedSettings();
+  const acDot = autoConnectedDotState(acSettings, snapshot.autoConnectedStates || []);
+  const acDotCls =
+    acDot === "ready"
+      ? "has-ac-dot-ready"
+      : acDot === "pending"
+        ? "has-ac-dot-pending"
+        : acDot === "error"
+          ? "has-ac-dot-error"
+          : "";
+  const acTitle = !acSettings.enabled
+    ? bi("Auto Connected 已关闭 · 点击查看", "Auto Connected is off · Click to view")
+    : acDot === "ready"
+      ? bi("Auto Connected 运行中 · 守护账号已就绪", "Auto Connected on · Guarded accounts ready")
+      : acDot === "error"
+        ? bi("Auto Connected · 有账号待授权或异常", "Auto Connected · An account needs sign-in or has an error")
+        : bi("Auto Connected · 正在唤醒守护账号", "Auto Connected · Waking guarded accounts");
+
   return `
     <header class="topbar" data-window-drag="1">
       <div class="topbar-left">
@@ -762,6 +837,7 @@ function renderTopBar(): string {
         ${privacyPin ? `<button class="top-icon-btn" id="btn-lock-now" data-no-drag="1" title="${t("settingsPinLockNow", languagePref)}">${ICO.lock}</button>` : ""}
         <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? bi("手机互联运行中 · 点击查看扫码配对", "Mobile Relay running") : bi("手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号", "Mobile Relay Pairing")}">${ICO.phone}</button>
         <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="加密备份与 WebDAV 同步">${ICO.sync}</button>
+        ${isWinPlatform() ? `<button class="top-icon-btn ${acDotCls} ${modal?.kind === "auto_connected" ? "active" : ""}" id="btn-open-auto-connected" data-no-drag="1" title="${acTitle}">${ICO.autoConnected}</button>` : ""}
         <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="偏好设置与检查更新">${ICO.settings}</button>
         <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "zh-CN" ? "Switch to English" : "切换为简体中文"}">${resolveLang(languagePref) === "zh-CN" ? "EN" : "中"}</button>
         <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="切换深浅色主题">${isDark ? ICO.sun : ICO.moon}</button>
@@ -883,14 +959,18 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
 
     const needsAuth = botState === "needs_auth";
     const compactTitle = `${acc.email || acc.alias}${needsAuth ? " · 等待确认 / 批准，点击前往" : isWarm ? " · 已后台预热，点击秒切" : ""}`;
+    const acState = getAutoConnectedState(acc.id);
+    const acGuarded = getAutoConnectedSettings().enabled && getAutoConnectedSettings().accountIds.includes(acc.id);
     const warmPill =
       needsAuth
         ? `<span class="compact-warm-pill warn pulse-badge">待确认</span>`
         : botState === "working"
           ? `<span class="compact-warm-pill working">工作中</span>`
-          : isWarm
-            ? `<span class="compact-warm-pill" title="已后台预热，点击即可秒切">秒切</span>`
-            : "";
+          : acGuarded && acState && acState.status !== "ready"
+            ? `<span class="compact-warm-pill warn" title="Auto Connected">${autoConnectedStatusLabel(acState.status)}</span>`
+            : isWarm
+              ? `<span class="compact-warm-pill" title="已后台预热，点击即可秒切">秒切</span>`
+              : "";
     const pinBadge = acc.pinned ? `<span class="acc-pin-badge" title="已置顶">${ICO.pin}</span>` : "";
     const tagPills =
       acc.tags && acc.tags.length > 0
@@ -967,6 +1047,7 @@ function renderAccountCard(acc: MuseAccountRecord, idx: number): string {
         ${acc.authState !== "logged_out" ? `<span class="badge ${expiry.tone}">${esc(expiry.text)}</span>` : `<span class="badge danger">未登录</span>`}
         ${acc.proxyUrl ? `<span class="badge muted" title="${esc(acc.proxyUrl)}">独立代理</span>` : ""}
         ${botState === "working" ? `<span class="badge">工作中</span>` : botState === "needs_auth" ? `<span class="badge warn">待授权</span>` : isWarm ? `<span class="badge ok">在线</span>` : ""}
+        ${(() => { const ac = getAutoConnectedSettings(); const st = getAutoConnectedState(acc.id); return ac.enabled && ac.accountIds.includes(acc.id) ? `<span class="badge ${autoConnectedBadgeCls(st?.status || "cold")}">Auto Connected · ${autoConnectedStatusLabel(st?.status || "cold")}</span>` : ""; })()}
         ${isSyncing ? `<span class="badge muted">同步中</span>` : ""}
         ${(acc.tags || []).map((t) => `<span class="acc-tag-pill">${esc(t)}</span>`).join("")}
       </div>
@@ -1404,7 +1485,9 @@ function renderGroupStage(): string {
             const statusText =
               msg.status === "queued"
                 ? "排队中…"
-                : msg.status === "sending"
+                : msg.status === "queued_warming"
+                  ? bi("等待账号就绪…", "Waiting for account…")
+                  : msg.status === "sending"
                   ? "发送中…"
                   : msg.status === "streaming"
                     ? "生成中…"
@@ -1946,6 +2029,54 @@ function renderSettingsStage(): string {
               </div>
               <input type="checkbox" class="switch" id="set-pause-bg-conns" ${st.pauseBackgroundConnections !== false ? "checked" : ""} />
             </div>
+            ${isWinPlatform() ? (() => {
+              const ac = getAutoConnectedSettings();
+              const acRows = snapshot.accounts
+                .map((acc) => {
+                  const st = getAutoConnectedState(acc.id);
+                  const checked = ac.accountIds.includes(acc.id);
+                  return `
+                    <label class="member-check-item">
+                      <input type="checkbox" data-ac-account="${esc(acc.id)}" ${checked ? "checked" : ""} />
+                      <span style="flex:1;min-width:0">${esc(acc.alias)}</span>
+                      ${checked ? `<span class="badge ${autoConnectedBadgeCls(st?.status || "cold")}">${autoConnectedStatusLabel(st?.status || "cold")}</span>` : ""}
+                    </label>`;
+                })
+                .join("");
+              return `
+            <div class="toggle-row">
+              <div>
+                <strong>${bi("Auto Connected 自动保活", "Auto Connected")}</strong>
+                <small>${bi("应用打开期间按间隔巡检所选账号，唤醒 idle / warming up 的成员；群聊消息会等账号真正就绪后再发送，不会静默丢失。", "While the app is open, checks the selected accounts on an interval and wakes idle / warming-up members; group messages wait until the account is truly ready instead of being lost.")}</small>
+              </div>
+              <input type="checkbox" class="switch" id="set-auto-connected" ${ac.enabled ? "checked" : ""} />
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${bi("守护账号", "Guarded accounts")}</strong>
+                <small>${bi("仅巡检勾选的账号；未勾选的成员在群聊发送时仍会做一次就绪检查。", "Only checked accounts are patrolled; unchecked members still get a one-time readiness check when a group message is sent.")}</small>
+              </div>
+              <div class="member-check-list" style="min-width:230px;max-height:168px">${acRows || `<div class="hint-text">${bi("暂无账号", "No accounts yet")}</div>`}</div>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${bi("巡检间隔", "Check interval")}</strong>
+                <small>${bi("错峰巡检，不会同时打扰所有账号。", "Checks are staggered, never all accounts at once.")}</small>
+              </div>
+              <select id="set-ac-interval" class="select" style="width:140px">
+                ${[15, 30, 60].map((sec) => `<option value="${sec}" ${ac.checkIntervalSecs === sec ? "selected" : ""}>${bi(`每 ${sec} 秒`, `Every ${sec}s`)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <strong>${bi("等待就绪上限", "Readiness wait limit")}</strong>
+                <small>${bi("超时后消息标记失败并保留原文，可手动重试，不会转给其他成员。", "On timeout the message is marked failed with its text kept for manual retry; it is never rerouted to another member.")}</small>
+              </div>
+              <select id="set-ac-wait" class="select" style="width:140px">
+                ${[60, 120, 300].map((sec) => `<option value="${sec}" ${ac.waitTimeoutSecs === sec ? "selected" : ""}>${sec < 60 ? bi(`${sec} 秒`, `${sec}s`) : bi(`${sec / 60} 分钟`, `${sec / 60} min`)}</option>`).join("")}
+              </select>
+            </div>`;
+            })() : ""}
             <div class="toggle-row">
               <div>
                 <strong>立即释放后台内存</strong>
@@ -2857,6 +2988,55 @@ function renderModal(): string {
     `;
   }
 
+if (modal.kind === "auto_connected") {
+    const ac = getAutoConnectedSettings();
+    const guarded = snapshot.accounts.filter((a) => ac.accountIds.includes(a.id));
+    const readyCount = guarded.filter((a) => {
+      const st = getAutoConnectedState(a.id);
+      return st?.status === "ready" || st?.status === "working";
+    }).length;
+    const rows = guarded
+      .map((acc) => {
+        const st = getAutoConnectedState(acc.id);
+        const status = st?.status || "cold";
+        return `
+          <div class="toggle-row">
+            <div>
+              <strong>${esc(acc.alias)}</strong>
+              <small>${esc(acc.email || st?.statusText || "")}</small>
+            </div>
+            <span class="badge ${autoConnectedBadgeCls(status)}">${autoConnectedStatusLabel(status)}</span>
+          </div>`;
+      })
+      .join("");
+    return `
+      <div class="${modalBackdropCls}" id="modal-backdrop">
+        <div class="modal-box" style="max-width:460px">
+          <div class="modal-head">
+            <span>${ICO.autoConnected} Auto Connected</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <div class="toggle-row">
+              <div>
+                <strong>${bi("自动保活守护", "Keep-alive guard")}</strong>
+                <small>${ac.enabled
+                  ? bi(`每 ${ac.checkIntervalSecs} 秒错峰巡检 · ${readyCount}/${guarded.length} 已就绪`, `Staggered checks every ${ac.checkIntervalSecs}s · ${readyCount}/${guarded.length} ready`)
+                  : bi("开启后巡检所选账号并唤醒 idle / warming up 的成员。", "When on, patrols the selected accounts and wakes idle / warming-up members.")}</small>
+              </div>
+              <input type="checkbox" class="switch" id="ac-modal-toggle" ${ac.enabled ? "checked" : ""} />
+            </div>
+            ${rows || `<div class="hint-text" style="padding:14px 0;text-align:center">${bi("尚未选择守护账号，请在完整设置中勾选。", "No guarded accounts yet. Pick them in the full settings.")}</div>`}
+          </div>
+          <div class="modal-foot">
+            <button class="btn" id="btn-ac-open-settings">${ICO.settings} ${bi("完整设置", "Full settings")}</button>
+            <button class="btn primary" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   if (modal.kind === "tasks") {
     const rows = modal.items
       .map(
@@ -3311,6 +3491,18 @@ function bindEvents(): void {
 
   document.getElementById("btn-open-tasks-modal")?.addEventListener("click", () => {
     void openTasksModal();
+  });
+  document.getElementById("btn-open-auto-connected")?.addEventListener("click", () => {
+    void openModal({ kind: "auto_connected" });
+  });
+  document.getElementById("ac-modal-toggle")?.addEventListener("change", (e) => {
+    patchAutoConnected({ enabled: (e.target as HTMLInputElement).checked });
+  });
+  document.getElementById("btn-ac-open-settings")?.addEventListener("click", () => {
+    void (async () => {
+      await openModal(null);
+      await runAction(() => api.setSection("settings"));
+    })();
   });
   document.getElementById("btn-toggle-mini-mode")?.addEventListener("click", () => {
     void toggleMiniCompanion();
@@ -4188,6 +4380,25 @@ function bindEvents(): void {
     void runAction(() =>
       api.updateSettings({ pauseBackgroundConnections: (e.target as HTMLInputElement).checked })
     );
+  });
+  document.getElementById("set-auto-connected")?.addEventListener("change", (e) => {
+    patchAutoConnected({ enabled: (e.target as HTMLInputElement).checked });
+  });
+  document.querySelectorAll<HTMLInputElement>("[data-ac-account]").forEach((el) => {
+    el.addEventListener("change", () => {
+      const ac = getAutoConnectedSettings();
+      const id = el.dataset.acAccount!;
+      const accountIds = el.checked
+        ? [...ac.accountIds, id]
+        : ac.accountIds.filter((x) => x !== id);
+      patchAutoConnected({ accountIds });
+    });
+  });
+  document.getElementById("set-ac-interval")?.addEventListener("change", (e) => {
+    patchAutoConnected({ checkIntervalSecs: Number((e.target as HTMLSelectElement).value) });
+  });
+  document.getElementById("set-ac-wait")?.addEventListener("change", (e) => {
+    patchAutoConnected({ waitTimeoutSecs: Number((e.target as HTMLSelectElement).value) });
   });
   document.getElementById("btn-free-bg-memory")?.addEventListener("click", () => {
     void runAction(async () => {

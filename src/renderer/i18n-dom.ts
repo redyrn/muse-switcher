@@ -585,6 +585,8 @@ const REGEX_RULES: Array<[RegExp, string]> = [
   [/^已将技能「(.+)」填入 Muse 输入框$/, 'Inserted skill "$1" into composer'],
   [/^已将技能「(.+)」同步填入左右双号$/, 'Inserted skill "$1" into both split panes'],
   [/^(\d+)\s*个账号等待确认\/批准$/, "$1 account(s) awaiting approval"],
+  [/^等待账号就绪超时（Warming up，(\d+) 秒），消息未发送，可点击重试$/, "Timed out waiting for the account to become ready (Warming up, $1s). Message not sent; click Retry."],
+  [/^该账号登录态已失效或等待授权确认，请前往该账号页面处理后重试$/, "This account is signed out or awaiting approval. Open its page to fix it, then retry."],
 ];
 
 const EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

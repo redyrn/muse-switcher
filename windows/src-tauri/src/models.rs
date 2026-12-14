@@ -431,6 +431,91 @@ impl RelayState {
   }
 }
 
+/// Auto Connected (Windows): keep selected group accounts ready while the app is open.
+/// Disabled by default so existing installs see no behavior change until the user opts in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoConnectedSettings {
+  #[serde(default)]
+  pub enabled: bool,
+  #[serde(default)]
+  pub account_ids: Vec<String>,
+  #[serde(default = "default_auto_connected_interval")]
+  pub check_interval_secs: i32,
+  #[serde(default = "default_auto_connected_wait")]
+  pub wait_timeout_secs: i32,
+}
+
+fn default_auto_connected_interval() -> i32 {
+  30
+}
+fn default_auto_connected_wait() -> i32 {
+  120
+}
+
+impl Default for AutoConnectedSettings {
+  fn default() -> Self {
+    Self {
+      enabled: false,
+      account_ids: Vec::new(),
+      check_interval_secs: default_auto_connected_interval(),
+      wait_timeout_secs: default_auto_connected_wait(),
+    }
+  }
+}
+
+impl AutoConnectedSettings {
+  /// Snap user/persisted values to the supported choices and drop unknown accounts.
+  pub fn normalized(mut self, known_account_ids: &[String]) -> Self {
+    if ![15, 30, 60].contains(&self.check_interval_secs) {
+      self.check_interval_secs = default_auto_connected_interval();
+    }
+    if ![60, 120, 300].contains(&self.wait_timeout_secs) {
+      self.wait_timeout_secs = default_auto_connected_wait();
+    }
+    let mut seen = std::collections::HashSet::new();
+    self.account_ids.retain(|id| {
+      !id.is_empty() && known_account_ids.iter().any(|k| k == id) && seen.insert(id.clone())
+    });
+    self
+  }
+
+  pub fn guards(&self, account_id: &str) -> bool {
+    self.enabled && self.account_ids.iter().any(|id| id == account_id)
+  }
+}
+
+/// Per-account Auto Connected readiness, exposed in the snapshot for the top bar,
+/// settings checklist, and account cards. Status is one of
+/// cold | loading | warming | ready | working | needs_auth | error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoConnectedAccountState {
+  pub account_id: String,
+  pub status: String,
+  pub composer_enabled: bool,
+  pub status_text: String,
+  pub checked_at_ms: i64,
+  pub guarded: bool,
+}
+
+impl AutoConnectedAccountState {
+  pub fn cold(account_id: &str, guarded: bool) -> Self {
+    Self {
+      account_id: account_id.to_string(),
+      status: "cold".into(),
+      composer_enabled: false,
+      status_text: String::new(),
+      checked_at_ms: 0,
+      guarded,
+    }
+  }
+
+  pub fn is_ready(&self) -> bool {
+    self.status == "ready" && self.composer_enabled
+  }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -460,6 +545,8 @@ pub struct AppSettings {
   pub auto_check_updates: bool,
   #[serde(default)]
   pub relay: RelayConfig,
+  #[serde(default)]
+  pub auto_connected: AutoConnectedSettings,
 }
 
 fn default_system() -> String {
@@ -491,6 +578,7 @@ impl Default for AppSettings {
       webdav: WebDavConfig::default(),
       auto_check_updates: true,
       relay: RelayConfig::default(),
+      auto_connected: AutoConnectedSettings::default(),
     }
   }
 }
@@ -616,6 +704,7 @@ pub struct ManagerSnapshot {
   pub warm_account_ids: Vec<String>,
   pub account_errors: Vec<AccountPageError>,
   pub account_bot_states: Vec<AccountBotState>,
+  pub auto_connected_states: Vec<AutoConnectedAccountState>,
   pub syncing_account_ids: Vec<String>,
   pub group_chats: Vec<GroupChatRecord>,
   pub active_group_id: Option<String>,
@@ -1044,6 +1133,8 @@ pub fn load_store(path: &Path) -> MuseStoreFile {
   if let Some(pl) = parsed.plugins.iter_mut().find(|p| p.id == "builtin-auto-approve") {
     pl.enabled = parsed.settings.auto_approve;
   }
+  let known_ids: Vec<String> = parsed.accounts.iter().map(|a| a.id.clone()).collect();
+  parsed.settings.auto_connected = parsed.settings.auto_connected.clone().normalized(&known_ids);
   parsed
 }
 
@@ -1060,5 +1151,50 @@ pub fn save_store_atomic(store: &MuseStoreFile, path: &Path) {
       let _ = fs::copy(&tmp, path);
       let _ = fs::remove_file(&tmp);
     }
+  }
+}
+
+#[cfg(test)]
+mod auto_connected_tests {
+  use super::*;
+
+  #[test]
+  fn defaults_are_disabled_with_30s_checks_and_120s_wait() {
+    let settings = AutoConnectedSettings::default();
+    assert!(!settings.enabled);
+    assert_eq!(settings.check_interval_secs, 30);
+    assert_eq!(settings.wait_timeout_secs, 120);
+    assert!(settings.account_ids.is_empty());
+  }
+
+  #[test]
+  fn normalized_snaps_choices_and_drops_unknown_accounts() {
+    let known = vec!["a".to_string(), "b".to_string()];
+    let settings = AutoConnectedSettings {
+      enabled: true,
+      account_ids: vec!["a".into(), "a".into(), "missing".into(), "b".into()],
+      check_interval_secs: 45,
+      wait_timeout_secs: 90,
+    }
+    .normalized(&known);
+    assert_eq!(settings.account_ids, vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(settings.check_interval_secs, 30);
+    assert_eq!(settings.wait_timeout_secs, 120);
+    assert!(settings.guards("a"));
+    assert!(!settings.guards("missing"));
+  }
+
+  #[test]
+  fn ready_requires_ready_status_and_usable_composer() {
+    let mut state = AutoConnectedAccountState::cold("a", true);
+    assert!(!state.is_ready());
+    state.status = "warming".into();
+    state.composer_enabled = true;
+    assert!(!state.is_ready());
+    state.status = "ready".into();
+    state.composer_enabled = false;
+    assert!(!state.is_ready());
+    state.composer_enabled = true;
+    assert!(state.is_ready());
   }
 }

@@ -82,6 +82,31 @@ export interface AccountBotState {
   status: "idle" | "working" | "needs_auth";
 }
 
+export type AutoConnectedStateKind =
+  | "cold"
+  | "loading"
+  | "warming"
+  | "ready"
+  | "working"
+  | "needs_auth"
+  | "error";
+
+export interface AutoConnectedSettings {
+  enabled: boolean;
+  accountIds: string[];
+  checkIntervalSecs: number;
+  waitTimeoutSecs: number;
+}
+
+export interface AutoConnectedAccountState {
+  accountId: string;
+  status: AutoConnectedStateKind;
+  composerEnabled: boolean;
+  statusText: string;
+  checkedAtMs: number;
+  guarded: boolean;
+}
+
 export interface DownloadItemRecord {
   id: string;
   filename: string;
@@ -167,6 +192,7 @@ export interface PluginRecord {
 
 export type GroupReplyStatus =
   | "queued"
+  | "queued_warming"
   | "sending"
   | "streaming"
   | "done"
@@ -292,6 +318,7 @@ export interface AppSettings {
   webdav: WebDavConfig;
   autoCheckUpdates?: boolean;
   relay?: RelayConfig;
+  autoConnected?: AutoConnectedSettings;
 }
 
 export type UpdateStatusKind =
@@ -392,6 +419,7 @@ export interface ManagerSnapshot {
   warmAccountIds: string[];
   accountErrors: AccountPageError[];
   accountBotStates?: AccountBotState[];
+  autoConnectedStates?: AutoConnectedAccountState[];
   syncingAccountIds?: string[];
   groupChats: GroupChatRecord[];
   activeGroupId: string | null;

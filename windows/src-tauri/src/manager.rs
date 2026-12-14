@@ -14,7 +14,8 @@ use crate::group_engine::{
 use crate::models::{
   ensure_builtin_plugins, generate_random_hex, generate_relay_e2ee_key, load_store,
   merge_site_adapters, now_ms, resolve_adapter_for_host, save_store_atomic, AccountBotState,
-  AccountPageError, BackupPayload, CookieSpec, DownloadItemRecord, ExternalAgentRecord,
+  AccountPageError, AutoConnectedAccountState, BackupPayload, CookieSpec,
+  DownloadItemRecord, ExternalAgentRecord,
   GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupSharedSkill, ManagerSnapshot, MemberKey,
   MuseAccountRecord, MuseStoreFile, PluginSlashCommand, QuickPromptRecord, QuotaDetail, RelayState,
   SiteAdapterConfig, SiteAdaptersSnapshot, SkillRecord, SyncImportSummary, UpdateState,
@@ -68,6 +69,7 @@ struct InnerState {
   warm_pool: HashMap<String, WarmEntry>,
   account_errors: HashMap<String, String>,
   account_bot_states: HashMap<String, String>,
+  auto_connected_states: HashMap<String, AutoConnectedAccountState>,
   syncing_account_ids: HashSet<String>,
   typed_email_hints: HashMap<String, String>,
   busy_members: HashSet<String>,
@@ -123,6 +125,7 @@ impl AppManager {
         warm_pool: HashMap::new(),
         account_errors: HashMap::new(),
         account_bot_states: HashMap::new(),
+        auto_connected_states: HashMap::new(),
         syncing_account_ids: HashSet::new(),
         typed_email_hints: HashMap::new(),
         busy_members: HashSet::new(),
@@ -178,6 +181,28 @@ impl AppManager {
           status: v.clone(),
         })
         .collect(),
+      auto_connected_states: {
+        let ac = &st.store.settings.auto_connected;
+        let mut states: Vec<AutoConnectedAccountState> = st
+          .auto_connected_states
+          .values()
+          .filter(|state| st.store.accounts.iter().any(|a| a.id == state.account_id))
+          .cloned()
+          .map(|mut state| {
+            state.guarded = ac.guards(&state.account_id);
+            state
+          })
+          .collect();
+        for id in &ac.account_ids {
+          if st.store.accounts.iter().any(|a| &a.id == id)
+            && !states.iter().any(|state| &state.account_id == id)
+          {
+            states.push(AutoConnectedAccountState::cold(id, ac.enabled));
+          }
+        }
+        states.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+        states
+      },
       syncing_account_ids: st.syncing_account_ids.iter().cloned().collect(),
       group_chats: st.store.group_chats.clone(),
       active_group_id: st.active_group_id.clone(),
@@ -314,7 +339,10 @@ impl AppManager {
         entry.is_foreground = false;
         let _ = wv.hide();
         let is_group_working = st.busy_members.contains(&format!("muse:{acc_id}"));
-        if !is_group_working && st.store.settings.pause_background_connections {
+        let is_guarded = st.store.settings.auto_connected.guards(acc_id);
+        if is_guarded {
+          let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
+        } else if !is_group_working && st.store.settings.pause_background_connections {
           let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(true);");
         }
       }
@@ -435,6 +463,9 @@ impl AppManager {
         if st.syncing_account_ids.contains(*acc_id) {
           return false;
         }
+        if !force_all && st.store.settings.auto_connected.guards(acc_id) {
+          return false;
+        }
         if !force_all {
           if let Some(bot) = st.account_bot_states.get(*acc_id) {
             if bot == "working" || bot == "needs_auth" {
@@ -497,6 +528,7 @@ impl AppManager {
           id != target_id
             && st.active_account_id.as_deref() != Some(id.as_str())
             && !st.busy_members.contains(&format!("muse:{id}"))
+            && !st.store.settings.auto_connected.guards(id)
         })
         .min_by_key(|id| st.warm_pool.get(id).map(|e| e.last_used_ms).unwrap_or(0));
       let Some(vid) = victim else { break };
@@ -541,6 +573,7 @@ impl AppManager {
               && st.active_account_id.as_deref() != Some(k.as_str())
               && st.split_secondary_account_id.as_deref() != Some(k.as_str())
               && !st.busy_members.contains(&format!("muse:{k}"))
+              && !st.store.settings.auto_connected.guards(k)
           })
           .min_by_key(|(_, e)| e.last_used_ms)
           .map(|(k, _)| k.clone());
@@ -992,6 +1025,208 @@ impl AppManager {
     }
   }
 
+async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnectedAccountState) {
+    let changed = {
+      let mut st = self.inner.lock().await;
+      let prev = st.auto_connected_states.get(&state.account_id);
+      let changed = prev
+        .map(|p| {
+          p.status != state.status
+            || p.composer_enabled != state.composer_enabled
+            || p.guarded != state.guarded
+            || p.status_text != state.status_text
+        })
+        .unwrap_or(true);
+      st.auto_connected_states.insert(state.account_id.clone(), state);
+      changed
+    };
+    if changed {
+      self.emit_snapshot(app).await;
+    }
+  }
+
+  /// Wake + probe one account without sending any chat message, and publish the
+  /// resulting Auto Connected state in the snapshot.
+  async fn probe_auto_connected_account(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    account_id: &str,
+  ) -> AutoConnectedAccountState {
+    let (guarded, logged_out) = {
+      let st = self.inner.lock().await;
+      (
+        st.store.settings.auto_connected.guards(account_id),
+        st.store
+          .accounts
+          .iter()
+          .find(|a| a.id == account_id)
+          .map(|a| a.auth_state == "logged_out")
+          .unwrap_or(true),
+      )
+    };
+    let mut state = AutoConnectedAccountState::cold(account_id, guarded);
+    state.checked_at_ms = now_ms();
+    if logged_out {
+      state.status = "needs_auth".into();
+      state.status_text = "logged_out".into();
+      self.record_auto_connected_state(app, state.clone()).await;
+      return state;
+    }
+    let label = match self.ensure_account_view(app, account_id, false).await {
+      Ok(label) => label,
+      Err(e) => {
+        state.status = "error".into();
+        state.status_text = e;
+        self.record_auto_connected_state(app, state.clone()).await;
+        return state;
+      }
+    };
+    let Some(wv) = app.get_webview(&label) else {
+      state.status = "error".into();
+      state.status_text = "webview_missing".into();
+      self.record_auto_connected_state(app, state.clone()).await;
+      return state;
+    };
+    let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
+    let _ = Self::eval_json(&wv, muse_scripts::WAKE_GROUP_WEBVIEW_JS).await;
+    tokio::time::sleep(Duration::from_millis(380)).await;
+    match Self::eval_json(&wv, muse_scripts::AUTO_CONNECTED_PROBE_JS).await {
+      Some(v) => {
+        state.status = v
+          .get("status")
+          .and_then(|x| x.as_str())
+          .filter(|x| {
+            matches!(
+              *x,
+              "cold" | "loading" | "warming" | "ready" | "working" | "needs_auth" | "error"
+            )
+          })
+          .unwrap_or("error")
+          .to_string();
+        state.composer_enabled = v
+          .get("composerEnabled")
+          .and_then(|x| x.as_bool())
+          .unwrap_or(false);
+        state.status_text = v
+          .get("statusText")
+          .and_then(|x| x.as_str())
+          .unwrap_or("")
+          .chars()
+          .take(160)
+          .collect();
+      }
+      None => {
+        state.status = "error".into();
+        state.status_text = "probe_timeout".into();
+      }
+    }
+    state.checked_at_ms = now_ms();
+    {
+      let mut st = self.inner.lock().await;
+      if let Some(entry) = st.warm_pool.get_mut(account_id) {
+        entry.last_used_ms = now_ms();
+      }
+    }
+    self.record_auto_connected_state(app, state.clone()).await;
+    state
+  }
+
+  /// Group dispatch gate: wait until the member is provably ready (two stable
+  /// ready probes) before the prompt is sent. While waiting the message is
+  /// visibly queued_warming; on timeout it fails for manual retry and is never
+  /// silently rerouted. Nothing is sent by this gate itself.
+  async fn wait_for_agent_ready(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    msg_id: &str,
+    account_id: &str,
+  ) -> Result<(), (String, String)> {
+    let timeout_secs = {
+      let st = self.inner.lock().await;
+      st.store.settings.auto_connected.wait_timeout_secs
+    };
+    let deadline_ms = now_ms() + i64::from(timeout_secs) * 1000;
+    // A pending approval prompt can clear on its own (or via auto-approve), so
+    // give needs_auth a short grace period; a logged-out account cannot recover.
+    let auth_deadline_ms = now_ms() + 15_000;
+    let mut stable_ready = 0usize;
+    let mut announced_waiting = false;
+    loop {
+      let state = self.probe_auto_connected_account(app, account_id).await;
+      if state.status == "needs_auth"
+        && (state.status_text == "logged_out" || now_ms() >= auth_deadline_ms)
+      {
+        return Err((
+          "needs_auth".into(),
+          "该账号登录态已失效或等待授权确认，请前往该账号页面处理后重试".into(),
+        ));
+      }
+      stable_ready = if state.is_ready() { stable_ready + 1 } else { 0 };
+      if stable_ready >= 2 {
+        return Ok(());
+      }
+      if now_ms() >= deadline_ms {
+        return Err((
+          "error".into(),
+          format!(
+            "等待账号就绪超时（Warming up，{timeout_secs} 秒），消息未发送，可点击重试"
+          ),
+        ));
+      }
+      if stable_ready == 0 && !announced_waiting {
+        announced_waiting = true;
+        self
+          .update_msg(app, group_id, msg_id, Some("queued_warming"), None, Some(None), false)
+          .await;
+      }
+      // One confirmation probe shortly after the first ready read; otherwise
+      // poll every ~2.5s (probe wake/settle included) while warming.
+      let wait_ms = if stable_ready == 1 { 600 } else { 2200 };
+      tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+    }
+  }
+
+  /// Auto Connected guard loop: staggered checks of the selected accounts at the
+  /// configured interval while the app is open. Settings are re-read every tick,
+  /// so toggles, member selection, and interval changes apply immediately.
+  fn spawn_auto_connected_guard(self: &Arc<Self>, app: &AppHandle) {
+    let mgr = Arc::clone(self);
+    let app_guard = app.clone();
+    tauri::async_runtime::spawn(async move {
+      let mut next_due_ms: HashMap<String, i64> = HashMap::new();
+      loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let settings = mgr.inner.lock().await.store.settings.auto_connected.clone();
+        if !settings.enabled || settings.account_ids.is_empty() {
+          next_due_ms.clear();
+          continue;
+        }
+        let now = now_ms();
+        let interval_ms = i64::from(settings.check_interval_secs) * 1000;
+        next_due_ms.retain(|id, _| settings.account_ids.contains(id));
+        for (idx, id) in settings.account_ids.iter().enumerate() {
+          let stagger_ms = i64::try_from(idx).unwrap_or(0) * 2000;
+          let due = next_due_ms.entry(id.clone()).or_insert(now + stagger_ms);
+          // Interval shortened in settings: pull far-future checks back in.
+          if *due > now + interval_ms {
+            *due = now + stagger_ms;
+          }
+        }
+        let due_ids: Vec<String> = settings
+          .account_ids
+          .iter()
+          .filter(|id| next_due_ms.get(*id).map(|due| *due <= now).unwrap_or(false))
+          .cloned()
+          .collect();
+        for id in due_ids {
+          next_due_ms.insert(id.clone(), now_ms() + interval_ms);
+          mgr.probe_auto_connected_account(&app_guard, &id).await;
+        }
+      }
+    });
+  }
+
   pub async fn run_startup_tasks(self: &Arc<Self>, app: &AppHandle) {
     let (active, relay_cfg) = {
       let st = self.inner.lock().await;
@@ -1036,6 +1271,8 @@ impl AppManager {
         }
       }
     });
+
+    self.spawn_auto_connected_guard(app);
 
     // Startup 3.5s silent update check + 30-minute background polling
     let mgr_upd = Arc::clone(self);
@@ -2553,6 +2790,27 @@ impl AppManager {
           if let Some(acu) = arg0.get("autoCheckUpdates").and_then(|v| v.as_bool()) {
             st.store.settings.auto_check_updates = acu;
           }
+          if let Some(ac) = arg0.get("autoConnected") {
+            let mut next = st.store.settings.auto_connected.clone();
+            if let Some(enabled) = ac.get("enabled").and_then(|v| v.as_bool()) {
+              next.enabled = enabled;
+            }
+            if let Some(ids) = ac.get("accountIds").and_then(|v| v.as_array()) {
+              next.account_ids = ids
+                .iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect();
+            }
+            if let Some(iv) = ac.get("checkIntervalSecs").and_then(|v| v.as_i64()) {
+              next.check_interval_secs = iv as i32;
+            }
+            if let Some(wait) = ac.get("waitTimeoutSecs").and_then(|v| v.as_i64()) {
+              next.wait_timeout_secs = wait as i32;
+            }
+            let known_ids: Vec<String> =
+              st.store.accounts.iter().map(|a| a.id.clone()).collect();
+            st.store.settings.auto_connected = next.normalized(&known_ids);
+          }
         }
         self.sync_plugins_to_all(app).await;
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
@@ -3187,6 +3445,20 @@ impl AppManager {
     {
       let mut st = self.inner.lock().await;
       st.cooldown_until_ms.insert(member.key.key_id(), now_ms() + AUTO_ROUTE_COOLDOWN_MS);
+      // Auto Connected warming timeouts stay with the chosen member for manual
+      // retry; they are never silently rerouted to another account.
+      let warming_timeout = st
+        .store
+        .group_chats
+        .iter()
+        .find(|g| g.id == group_id)
+        .and_then(|g| g.messages.iter().find(|m| m.id == msg_id))
+        .and_then(|m| m.error.as_deref())
+        .map(|e| e.contains("等待账号就绪超时"))
+        .unwrap_or(false);
+      if warming_timeout {
+        return None;
+      }
     }
     let ch = auto_ch?;
     let next_m = {
@@ -3291,9 +3563,8 @@ impl AppManager {
       (prompts, fp, sync_key, ext, st.store.site_adapter_overrides.clone())
     };
 
-    self.update_msg(app, group_id, msg_id, Some("sending"), None, Some(None), false).await;
-
     if member.key.kind == "api" || member.key.kind == "cli" {
+      self.update_msg(app, group_id, msg_id, Some("sending"), None, Some(None), false).await;
       let Some(ext) = ext_agent else {
         self.update_msg(app, group_id, msg_id, Some("error"), None, Some(Some("外部成员已被删除".into())), true).await;
         return None;
@@ -3324,15 +3595,19 @@ impl AppManager {
     };
     let Some(wv) = app.get_webview(&label) else { return None };
     let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
-    for _ in 0..40 {
-      if self.inner.lock().await.warm_pool.get(&member.key.id).map(|e| e.ready).unwrap_or(false) {
-        break;
-      }
-      tokio::time::sleep(Duration::from_millis(350)).await;
+    // Auto Connected gate: ready members proceed immediately; idle/warming
+    // members wait as queued_warming until provably ready or the configured
+    // timeout, so the prompt is sent exactly once and never lost silently.
+    if let Err((final_st, err)) = self
+      .wait_for_agent_ready(app, group_id, msg_id, &member.key.id)
+      .await
+    {
+      self
+        .update_msg(app, group_id, msg_id, Some(&final_st), None, Some(Some(err)), true)
+        .await;
+      return None;
     }
-
-    let _ = Self::eval_json(&wv, muse_scripts::WAKE_GROUP_WEBVIEW_JS).await;
-    tokio::time::sleep(Duration::from_millis(380)).await;
+    self.update_msg(app, group_id, msg_id, Some("sending"), None, Some(None), false).await;
     let host = wv.url().ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "muse.ai".into());
     let adapter = resolve_adapter_for_host(&adapter_overrides, &host);
     let job_id = format!("job_{}", &uuid::Uuid::new_v4().to_string()[..8]);
