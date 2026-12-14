@@ -30,6 +30,85 @@ pub struct AccountQuotaEval {
   pub effective_used_percent: i32,
 }
 
+/// Language for group prompt scaffolding, following the UI language.
+/// Chinese remains the default for legacy/unsynced settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptLang {
+  Zh,
+  En,
+  Id,
+}
+
+impl PromptLang {
+  pub fn from_setting(raw: &str) -> Self {
+    match raw.trim() {
+      "en-US" | "en" => PromptLang::En,
+      "id-ID" | "id" | "in" => PromptLang::Id,
+      _ => PromptLang::Zh,
+    }
+  }
+
+  fn role_header(&self) -> &'static str {
+    match self {
+      PromptLang::Zh => "[你的角色定位]",
+      PromptLang::En => "[Your Role]",
+      PromptLang::Id => "[Peran Kamu]",
+    }
+  }
+  fn shared_context_header(&self) -> &'static str {
+    match self {
+      PromptLang::Zh => "[群聊共享上下文]",
+      PromptLang::En => "[Group Shared Context]",
+      PromptLang::Id => "[Konteks Bersama Grup]",
+    }
+  }
+  fn enabled_skills_header(&self) -> &'static str {
+    match self {
+      PromptLang::Zh => "[已启用共享技能]",
+      PromptLang::En => "[Enabled Shared Skills]",
+      PromptLang::Id => "[Skill Bersama Aktif]",
+    }
+  }
+  fn a2a_body(&self, alias: &str, peers: &str) -> String {
+    match self {
+      PromptLang::Zh => format!(
+        "[A2A 协作接力]\n你是群聊成员「{alias}」。如需把下一步交给其他成员处理，可在回复末尾 @对应成员（可选：{peers}）。"
+      ),
+      PromptLang::En => format!(
+        "[A2A Relay]\nYou are group member \u{201c}{alias}\u{201d}. If another member should take the next step, mention them at the end of your reply (options: {peers})."
+      ),
+      PromptLang::Id => format!(
+        "[Estafet A2A]\nKamu adalah anggota grup \u{201c}{alias}\u{201d}. Jika anggota lain perlu mengambil langkah berikutnya, sebut mereka di akhir balasanmu (pilihan: {peers})."
+      ),
+    }
+  }
+  fn stage_header(&self) -> &'static str {
+    match self {
+      PromptLang::Zh => "[阶段要求]",
+      PromptLang::En => "[Stage Requirements]",
+      PromptLang::Id => "[Ketentuan Tahap]",
+    }
+  }
+  fn current_question_header(&self) -> &'static str {
+    match self {
+      PromptLang::Zh => "[当前问题]",
+      PromptLang::En => "[Current Question]",
+      PromptLang::Id => "[Pertanyaan Saat Ini]",
+    }
+  }
+  fn footer(&self) -> &'static str {
+    match self {
+      PromptLang::Zh => "（请直接回答「当前问题」，不要复述上方方括号标题）",
+      PromptLang::En => {
+        "(Answer the [Current Question] directly; do not repeat the bracketed headings above)"
+      }
+      PromptLang::Id => {
+        "(Jawab langsung [Pertanyaan Saat Ini], jangan ulangi judul dalam kurung siku di atas)"
+      }
+    }
+  }
+}
+
 #[derive(Debug, Clone)]
 pub struct BuiltGroupPrompt {
   pub system_prompt: String,
@@ -99,7 +178,7 @@ pub fn evaluate_account_quota(acc: &MuseAccountRecord) -> AccountQuotaEval {
 
 pub fn parse_at_mentions(text: &str, eligible: &[EligibleMember]) -> ParsedMentions {
   let lower = text.to_lowercase();
-  if lower.contains("@all") || text.contains("@全体") || text.contains("@所有人") {
+  if lower.contains("@all") || lower.contains("@semua") || text.contains("@全体") || text.contains("@所有人") {
     return ParsedMentions {
       keys: vec![],
       channels: vec![],
@@ -129,26 +208,69 @@ pub fn build_review_stage_instruction(
   draft_text: &str,
   draft_author: &str,
   critiques: &[(String, String)],
+  lang: PromptLang,
 ) -> String {
-  match stage {
-    "draft" => "你负责本轮【方案初稿】：请给出清晰、完整、结构化的第一版回答，便于其他成员评审。".into(),
-    "critique" => format!(
-      "你负责本轮【交叉评审】：以下是「{draft_author}」给出的初稿，请重点指出遗漏、事实错误、边界风险或更好的替代方案，并给出具体修改建议：\n---\n{}\n---",
-      draft_text.chars().take(3200).collect::<String>()
-    ),
-    _ => {
-      let mut block = format!(
-        "你负责本轮【综合定稿】：请吸收初稿与所有评审意见，输出最终完整、可直接落地的定稿方案。\n【初稿 · {draft_author}】：\n{}\n",
-        draft_text.chars().take(2400).collect::<String>()
-      );
-      for (author, txt) in critiques {
-        block.push_str(&format!(
-          "\n【评审 · {author}】：\n{}\n",
-          txt.chars().take(1600).collect::<String>()
-        ));
+  match lang {
+    PromptLang::En => match stage {
+      "draft" => "You own the \u{201c}Draft\u{201d} stage: give a clear, complete, structured first answer for the other members to review.".into(),
+      "critique" => format!(
+        "You own the \u{201c}Cross-Review\u{201d} stage. Here is the draft from \u{201c}{draft_author}\u{201d}; point out gaps, factual errors, boundary risks, or better alternatives, with concrete fixes:\n---\n{}\n---",
+        draft_text.chars().take(3200).collect::<String>()
+      ),
+      _ => {
+        let mut block = format!(
+          "You own the \u{201c}Synthesis\u{201d} stage: absorb the draft and all reviews and output the final, ready-to-use version.\n[Draft \u{00b7} {draft_author}]:\n{}\n",
+          draft_text.chars().take(2400).collect::<String>()
+        );
+        for (author, txt) in critiques {
+          block.push_str(&format!(
+            "\n[Review \u{00b7} {author}]:\n{}\n",
+            txt.chars().take(1600).collect::<String>()
+          ));
+        }
+        block
       }
-      block
-    }
+    },
+    PromptLang::Id => match stage {
+      "draft" => "Kamu memegang tahap \u{201c}Draf Awal\u{201d}: berikan jawaban pertama yang jelas, lengkap, dan terstruktur untuk ditinjau anggota lain.".into(),
+      "critique" => format!(
+        "Kamu memegang tahap \u{201c}Tinjauan Silang\u{201d}. Berikut draf dari \u{201c}{draft_author}\u{201d}; tunjukkan kekurangan, kesalahan fakta, risiko batas, atau alternatif yang lebih baik, beserta perbaikan konkret:\n---\n{}\n---",
+        draft_text.chars().take(3200).collect::<String>()
+      ),
+      _ => {
+        let mut block = format!(
+          "Kamu memegang tahap \u{201c}Sintesis Akhir\u{201d}: serap draf dan semua tinjauan, lalu keluarkan versi final yang siap dipakai.\n[Draf \u{00b7} {draft_author}]:\n{}\n",
+          draft_text.chars().take(2400).collect::<String>()
+        );
+        for (author, txt) in critiques {
+          block.push_str(&format!(
+            "\n[Tinjauan \u{00b7} {author}]:\n{}\n",
+            txt.chars().take(1600).collect::<String>()
+          ));
+        }
+        block
+      }
+    },
+    PromptLang::Zh => match stage {
+      "draft" => "你负责本轮【方案初稿】：请给出清晰、完整、结构化的第一版回答，便于其他成员评审。".into(),
+      "critique" => format!(
+        "你负责本轮【交叉评审】：以下是「{draft_author}」给出的初稿，请重点指出遗漏、事实错误、边界风险或更好的替代方案，并给出具体修改建议：\n---\n{}\n---",
+        draft_text.chars().take(3200).collect::<String>()
+      ),
+      _ => {
+        let mut block = format!(
+          "你负责本轮【综合定稿】：请吸收初稿与所有评审意见，输出最终完整、可直接落地的定稿方案。\n【初稿 · {draft_author}】：\n{}\n",
+          draft_text.chars().take(2400).collect::<String>()
+        );
+        for (author, txt) in critiques {
+          block.push_str(&format!(
+            "\n【评审 · {author}】：\n{}\n",
+            txt.chars().take(1600).collect::<String>()
+          ));
+        }
+        block
+      }
+    },
   }
 }
 
@@ -161,6 +283,7 @@ pub fn build_group_member_prompt(
   stage_instruction: Option<&str>,
   include_knowledge: bool,
   hop_depth: i32,
+  lang: PromptLang,
 ) -> BuiltGroupPrompt {
   let mut sys_parts: Vec<String> = Vec::new();
   if let Some(role) = group
@@ -170,12 +293,13 @@ pub fn build_group_member_prompt(
     .map(|r| r.role.trim())
     .filter(|r| !r.is_empty())
   {
-    sys_parts.push(format!("[你的角色定位]\n{role}"));
+    sys_parts.push(format!("{}\n{role}", lang.role_header()));
   }
   if include_knowledge {
     if !group.shared_context.trim().is_empty() {
       sys_parts.push(format!(
-        "[群聊共享上下文]\n{}",
+        "{}\n{}",
+        lang.shared_context_header(),
         group.shared_context.trim().chars().take(3600).collect::<String>()
       ));
     }
@@ -186,7 +310,7 @@ pub fn build_group_member_prompt(
       .map(|s| format!("### {}\n{}", s.name, s.content.trim()))
       .collect();
     if !enabled_skills.is_empty() {
-      sys_parts.push(format!("[已启用共享技能]\n{}", enabled_skills.join("\n\n")));
+      sys_parts.push(format!("{}\n{}", lang.enabled_skills_header(), enabled_skills.join("\n\n")));
     }
   }
   if group.workflow_mode == "a2a_relay" && hop_depth < group.max_relay_hops {
@@ -196,10 +320,7 @@ pub fn build_group_member_prompt(
       .map(|m| format!("@{}", m.alias))
       .collect();
     if !peers.is_empty() {
-      sys_parts.push(format!(
-        "[A2A 协作接力]\n你是群聊成员「{member_alias}」。如需把下一步交给其他成员处理，可在回复末尾 @对应成员（可选：{}）。",
-        peers.join(" ")
-      ));
+      sys_parts.push(lang.a2a_body(member_alias, &peers.join(" ")));
     }
   }
 
@@ -207,10 +328,10 @@ pub fn build_group_member_prompt(
   let mut user_parts = Vec::new();
   if let Some(st) = stage_instruction {
     if !st.trim().is_empty() {
-      user_parts.push(format!("[阶段要求]\n{}", st.trim()));
+      user_parts.push(format!("{}\n{}", lang.stage_header(), st.trim()));
     }
   }
-  user_parts.push(format!("[当前问题]\n{}", raw_user_content.trim()));
+  user_parts.push(format!("{}\n{}", lang.current_question_header(), raw_user_content.trim()));
   let user_prompt = user_parts.join("\n\n");
 
   let mut web_parts = Vec::new();
@@ -218,7 +339,7 @@ pub fn build_group_member_prompt(
     web_parts.push(system_prompt.clone());
   }
   web_parts.push(user_prompt.clone());
-  web_parts.push("（请直接回答「当前问题」，不要复述上方方括号标题）".into());
+  web_parts.push(lang.footer().into());
 
   BuiltGroupPrompt {
     system_prompt,
@@ -227,15 +348,16 @@ pub fn build_group_member_prompt(
   }
 }
 
-pub fn summarize_latest_round(group: &GroupChatRecord) -> Option<String> {
+pub fn summarize_latest_round(group: &GroupChatRecord, lang: PromptLang) -> Option<String> {
   let last_user_idx = group.messages.iter().rposition(|m| m.role == "user")?;
   let q = group.messages[last_user_idx].content.trim();
   let replies: Vec<String> = group.messages[last_user_idx + 1..]
     .iter()
     .filter(|m| m.role == "assistant" && m.status == "done" && !m.content.trim().is_empty())
     .map(|m| {
+      let colon = if lang == PromptLang::Zh { "：" } else { ": " };
       format!(
-        "- **{}**：{}",
+        "- **{}**{colon}{}",
         m.sender_name,
         m.content.trim().chars().take(480).collect::<String>()
       )
@@ -244,7 +366,12 @@ pub fn summarize_latest_round(group: &GroupChatRecord) -> Option<String> {
   if replies.is_empty() {
     return None;
   }
-  Some(format!("### 话题：{q}\n{}", replies.join("\n")))
+  let heading = match lang {
+    PromptLang::Zh => format!("### 话题：{q}"),
+    PromptLang::En => format!("### Topic: {q}"),
+    PromptLang::Id => format!("### Topik: {q}"),
+  };
+  Some(format!("{heading}\n{}", replies.join("\n")))
 }
 
 pub async fn execute_openai_api_turn<F>(

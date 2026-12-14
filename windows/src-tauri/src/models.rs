@@ -521,6 +521,11 @@ impl AutoConnectedAccountState {
 pub struct AppSettings {
   #[serde(default = "default_system")]
   pub theme: String,
+  /// Resolved UI language ("zh-CN" | "en-US" | "id-ID"), synced by the
+  /// renderer so backend prompts/notices follow the interface language.
+  /// Defaults to the historical Chinese behavior until first sync.
+  #[serde(default = "default_language")]
+  pub language: String,
   #[serde(default = "default_true")]
   pub minimize_to_tray: bool,
   #[serde(default = "default_shortcut")]
@@ -552,6 +557,9 @@ pub struct AppSettings {
 fn default_system() -> String {
   "system".to_string()
 }
+fn default_language() -> String {
+  "zh-CN".to_string()
+}
 fn default_shortcut() -> String {
   "CommandOrControl+Shift+M".to_string()
 }
@@ -566,6 +574,7 @@ impl Default for AppSettings {
   fn default() -> Self {
     Self {
       theme: default_system(),
+      language: default_language(),
       minimize_to_tray: true,
       global_shortcut: default_shortcut(),
       auto_approve: false,

@@ -1441,7 +1441,7 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
         const baselineMainNorm = normWs(baselineMainText);
         const baselineBlockNorms = baselineBlocks.map((bt) => normWs(stripBaselineTail(bt))).filter((s) => s.length >= 8);
         const lines = promptText.split('\n').map((l) => l.trim()).filter(Boolean);
-        const isFooterLine = (l) => l.includes('不要复述上方方括号标题') || l.includes('不要重复上方协议标签') || l.includes('不要重复以上协议标签');
+        const isFooterLine = (l) => l.includes('不要复述上方方括号标题') || l.includes('不要重复上方协议标签') || l.includes('不要重复以上协议标签') || l.includes('do not repeat the bracketed headings above') || l.includes('jangan ulangi judul dalam kurung siku di atas');
         const promptNeedle = (lines.length >= 2 && isFooterLine(lines[lines.length - 1]))
           ? lines[lines.length - 2]
           : (lines.length > 0 ? lines[lines.length - 1] : promptText.trim());
@@ -1451,8 +1451,13 @@ pub fn build_group_send_js(adapter: &SiteAdapterConfig, job_id: &str, prompt_tex
           return n40 && (!baselineMainNorm || !baselineMainNorm.includes(n40));
         }) || headCandidates[0] || '';
         const promptHead = headPick.slice(0, 48);
-        const endMarker = '（请直接回答「当前问题」，不要复述上方方括号标题）';
-        const baselineMarkerCount = baselineMainText ? (baselineMainText.split(endMarker).length - 1) : 0;
+        const endMarkers = [
+          '（请直接回答「当前问题」，不要复述上方方括号标题）',
+          '(Answer the [Current Question] directly; do not repeat the bracketed headings above)',
+          '(Jawab langsung [Pertanyaan Saat Ini], jangan ulangi judul dalam kurung siku di atas)'
+        ];
+        const countMarkers = (txt) => endMarkers.reduce((n, m) => n + (txt ? (txt.split(m).length - 1) : 0), 0);
+        const baselineMarkerCount = countMarkers(baselineMainText);
         const baselineNeedleCount = (baselineMainText && promptNeedle) ? (baselineMainText.split(promptNeedle).length - 1) : 0;
         const baselineHeadCount = (baselineMainText && promptHead) ? (baselineMainText.split(promptHead).length - 1) : 0;
         const busyRe = /Researching\s+\w+|Searching\s+for\b|正在搜索|正在联网搜索|正在检索|正在读取|正在解析|正在加载|正在生成|正在处理|努力思考中|努力工作中/gi;
@@ -1825,9 +1830,12 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
           const nt = normWs(s);
           if (nt.length >= 12 && promptNormWs.includes(nt)) return true;
           if (job.promptHead && s.includes(job.promptHead) && s.length <= promptNorm.length + 120) return true;
-          if (promptNorm.startsWith('[阶段要求]') && s.startsWith('[阶段要求]') && s.length <= promptNorm.length + 120) return true;
+          const stageHeads = ['[阶段要求]', '[Stage Requirements]', '[Ketentuan Tahap]'];
+          if (stageHeads.some((h) => promptNorm.startsWith(h) && s.startsWith(h)) && s.length <= promptNorm.length + 120) return true;
           if (job.promptNeedle && s === job.promptNeedle && s.length <= promptNorm.length + 12) return true;
-          if ((s.includes('不要复述上方方括号标题') || s.includes('不要重复上方协议标签') || s.includes('不要重复以上协议标签')) && (s.includes('[当前问题]') || s.includes('[用户问题]') || s.includes('[当前群聊发言]'))) return true;
+          const hasFooter = s.includes('不要复述上方方括号标题') || s.includes('不要重复上方协议标签') || s.includes('不要重复以上协议标签') || s.includes('do not repeat the bracketed headings above') || s.includes('jangan ulangi judul dalam kurung siku di atas');
+          const hasQuestionHead = s.includes('[当前问题]') || s.includes('[用户问题]') || s.includes('[当前群聊发言]') || s.includes('[Current Question]') || s.includes('[Pertanyaan Saat Ini]');
+          if (hasFooter && hasQuestionHead) return true;
           return false;
         };
 
@@ -1941,10 +1949,21 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
         const allNodes = rawNodeList.filter((el) => !isExcluded(el) && !isMessageWrapper(el) && isVis(el, 20, 12));
 
         const fullMain = extractCleanText(searchRoot, true);
-        const endMarker = '（请直接回答「当前问题」，不要复述上方方括号标题）';
-        const markerIdx = fullMain.lastIndexOf(endMarker);
+        const endMarkers = [
+          '（请直接回答「当前问题」，不要复述上方方括号标题）',
+          '(Answer the [Current Question] directly; do not repeat the bracketed headings above)',
+          '(Jawab langsung [Pertanyaan Saat Ini], jangan ulangi judul dalam kurung siku di atas)'
+        ];
+        const countMarkers = (txt) => endMarkers.reduce((n, m) => n + (txt ? (txt.split(m).length - 1) : 0), 0);
+        let markerIdx = -1;
+        let endMarkerLen = 0;
+        for (const m of endMarkers) {
+          const idx = fullMain.lastIndexOf(m);
+          if (idx > markerIdx) { markerIdx = idx; endMarkerLen = m.length; }
+        }
+        const hasEndMarker = (txt) => endMarkers.some((m) => txt.includes(m));
         const needleIdx = job.promptNeedle ? fullMain.lastIndexOf(job.promptNeedle) : -1;
-        const curMarkerCount = fullMain ? (fullMain.split(endMarker).length - 1) : 0;
+        const curMarkerCount = countMarkers(fullMain);
         const curNeedleCount = (fullMain && job.promptNeedle) ? (fullMain.split(job.promptNeedle).length - 1) : 0;
         const curHeadCount = (fullMain && job.promptHead) ? (fullMain.split(job.promptHead).length - 1) : 0;
         const hasNewMarker = curMarkerCount > (job.baselineMarkerCount || 0);
@@ -1971,7 +1990,7 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
             const rawT = getNodeText(el);
             if (!rawT) continue;
             if (isBaselineNode(el) && (!hasNewUserTurn || isOldBaselineText(rawT))) continue;
-            if (matchesPromptSig(rawT) || (hasNewMarker && !isBaselineNode(el) && rawT.includes(endMarker))) { userIdx = i; break; }
+            if (matchesPromptSig(rawT) || (hasNewMarker && !isBaselineNode(el) && hasEndMarker(rawT))) { userIdx = i; break; }
           }
         }
         let userAnchorEl = userIdx >= 0 ? allNodes[userIdx] : null;
@@ -1985,7 +2004,7 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
               const v = (tNode.nodeValue || '').trim();
               if (!v) continue;
               if (isBaselineNode(p) && (!hasNewUserTurn || isOldBaselineText(v))) continue;
-              if (matchesPromptSig(v) || (hasNewMarker && !isBaselineNode(p) && v.includes(endMarker))) userAnchorEl = p;
+              if (matchesPromptSig(v) || (hasNewMarker && !isBaselineNode(p) && hasEndMarker(v))) userAnchorEl = p;
             }
           } catch (_) {}
         }
@@ -2125,7 +2144,7 @@ pub fn build_group_poll_js(adapter: &SiteAdapterConfig, job_id: &str, member_ali
 
           if (!candidateText) {
             let sliceStart = -1;
-            if (hasNewMarker && markerIdx >= 0) sliceStart = markerIdx + endMarker.length;
+            if (hasNewMarker && markerIdx >= 0) sliceStart = markerIdx + endMarkerLen;
             else if (hasNewNeedle && needleIdx >= 0) sliceStart = needleIdx + job.promptNeedle.length;
             if (sliceStart >= 0) {
               const after = cleanChrome(fullMain.slice(sliceStart));

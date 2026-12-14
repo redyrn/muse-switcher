@@ -33,7 +33,7 @@ import {
   wrapGroupMemoryIsolationPrompt,
 } from "./capability-sync";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
-import { applyEnglishDomPass, pickLocalizedReleaseNotes, translateZhToEn } from "./i18n-dom";
+import { applyLocalizedDomPass, pickLocalizedReleaseNotes, translateZhToEn, translateZhToId } from "./i18n-dom";
 import { BRAND_LOGO_SVG, ICO } from "./icons";
 
 const api: MuseDesktopApi = createNativeMuseApi();
@@ -206,7 +206,29 @@ function applyDynamicAvatarAccent(): void {
 }
 
 function bi(zh: string, en: string): string {
-  return resolveLang(languagePref) === "en-US" ? en : zh;
+  // Indonesian renders the English string; the DOM pass then maps it to
+  // Indonesian via i18n-id (same mechanism that maps Chinese -> English).
+  return resolveLang(languagePref) === "zh-CN" ? zh : en;
+}
+
+function localizeText(text: string): string {
+  const lang = resolveLang(languagePref);
+  if (lang === "en-US") return translateZhToEn(text);
+  if (lang === "id-ID") return translateZhToId(text);
+  return text;
+}
+
+/** Keep the backend's stored language in sync so group prompts, notices and
+ *  relay sends follow the UI language even without a renderer payload. */
+function syncLanguageToBackend(): void {
+  const resolved = resolveLang(languagePref);
+  if (snapshot && snapshot.settings.language === resolved) return;
+  void api.updateSettings({ language: resolved }).catch(() => undefined);
+}
+
+function nextLanguageMode(): LanguageMode {
+  const cur = resolveLang(languagePref);
+  return cur === "zh-CN" ? "en-US" : cur === "en-US" ? "id-ID" : "zh-CN";
 }
 
 // ------------------------------------------------------------------ Auto Connected
@@ -592,7 +614,7 @@ function esc(s: unknown): string {
 }
 
 function showToast(text: string, isError = false): void {
-  const displayText = resolveLang(languagePref) === "en-US" ? translateZhToEn(text) : text;
+  const displayText = localizeText(text);
   localToast = { text: displayText, isError };
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
@@ -855,7 +877,7 @@ function renderTopBar(): string {
         <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="加密备份与 WebDAV 同步">${ICO.sync}</button>
         ${isWinPlatform() ? `<button class="top-icon-btn ${acDotCls} ${modal?.kind === "auto_connected" ? "active" : ""}" id="btn-open-auto-connected" data-no-drag="1" title="${acTitle}">${ICO.autoConnected}</button>` : ""}
         <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="偏好设置与检查更新">${ICO.settings}</button>
-        <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "zh-CN" ? "Switch to English" : "切换为简体中文"}">${resolveLang(languagePref) === "zh-CN" ? "EN" : "中"}</button>
+        <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "zh-CN" ? "Switch to English" : resolveLang(languagePref) === "en-US" ? "Ganti ke Bahasa Indonesia" : "切换为简体中文"}">${resolveLang(languagePref) === "zh-CN" ? "EN" : resolveLang(languagePref) === "en-US" ? "ID" : "中"}</button>
         <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="切换深浅色主题">${isDark ? ICO.sun : ICO.moon}</button>
         <div class="top-divider"></div>
         ${primaryCta}
@@ -1123,7 +1145,7 @@ function renderSidebar(): string {
       </div>`
     : showSnapshotNotice
       ? `<div class="notice-bar">
-          <span class="notice-bar-text">${esc(snapshot.notice!)}</span>
+          <span class="notice-bar-text">${esc(localizeText(snapshot.notice!))}</span>
           <button class="notice-bar-close" id="btn-dismiss-notice" title="关闭提示">${ICO.close}</button>
         </div>`
       : "";
@@ -2137,6 +2159,7 @@ function renderSettingsStage(): string {
                 <option value="auto" ${languagePref === "auto" ? "selected" : ""}>${t("settingsLangAuto", languagePref)}</option>
                 <option value="zh-CN" ${languagePref === "zh-CN" ? "selected" : ""}>简体中文</option>
                 <option value="en-US" ${languagePref === "en-US" ? "selected" : ""}>English</option>
+                <option value="id-ID" ${languagePref === "id-ID" ? "selected" : ""}>Bahasa Indonesia</option>
               </select>
             </div>
             <div class="toggle-row">
@@ -3294,8 +3317,8 @@ function render(): void {
   lastRenderedShellLang = resolvedLang;
   root.innerHTML = nextHtml;
   modalNeedsAnim = false;
-  if (resolvedLang === "en-US") {
-    applyEnglishDomPass(root);
+  if (resolvedLang === "en-US" || resolvedLang === "id-ID") {
+    applyLocalizedDomPass(root, resolvedLang);
   }
 
   bindEvents();
@@ -3374,9 +3397,10 @@ function bindEvents(): void {
   });
 
   document.getElementById("btn-toggle-lang")?.addEventListener("click", () => {
-    const next: LanguageMode = resolveLang(languagePref) === "zh-CN" ? "en-US" : "zh-CN";
+    const next: LanguageMode = nextLanguageMode();
     languagePref = next;
     saveLanguagePref(next);
+    syncLanguageToBackend();
     render();
   });
 
@@ -3610,8 +3634,9 @@ function bindEvents(): void {
           const isDark = document.documentElement.dataset.theme === "dark";
           await runAction(() => api.updateSettings({ theme: isDark ? "light" : "dark" }));
         } else if (act === "lang") {
-          languagePref = resolveLang(languagePref) === "zh-CN" ? "en-US" : "zh-CN";
+          languagePref = nextLanguageMode();
           saveLanguagePref(languagePref);
+          syncLanguageToBackend();
           render();
         } else if (act === "lock") {
           lockAppNow();
@@ -3831,14 +3856,14 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-clear-account]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定清理该账号隔离容器内的所有登录态并重新登录？")) return;
+      if (!confirm(localizeText("确定清理该账号隔离容器内的所有登录态并重新登录？"))) return;
       void runAction(() => api.clearAccountSession(el.dataset.clearAccount!));
     };
   });
 
   document.querySelectorAll<HTMLElement>("[data-delete-account]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定删除该账号及其隔离容器数据？")) return;
+      if (!confirm(localizeText("确定删除该账号及其隔离容器数据？"))) return;
       void runAction(() => api.deleteAccount(el.dataset.deleteAccount!));
     };
   });
@@ -3962,7 +3987,7 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-delete-group]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定删除该群聊？")) return;
+      if (!confirm(localizeText("确定删除该群聊？"))) return;
       void runAction(() => api.deleteGroupChat(el.dataset.deleteGroup!));
     };
   });
@@ -3990,7 +4015,7 @@ function bindEvents(): void {
   document.getElementById("btn-group-new-topic")?.addEventListener("click", () => {
     const g = getActiveGroup();
     if (!g) return;
-    const keep = confirm("开启新话题：点击「确定」保留共享上下文，点击「取消」同时清空共享上下文。");
+    const keep = confirm(localizeText("开启新话题：点击「确定」保留共享上下文，点击「取消」同时清空共享上下文。"));
     void runAction(() => api.startGroupNewTopic(g.id, keep));
   });
 
@@ -4299,7 +4324,7 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-delete-skill]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定删除该 Skill？")) return;
+      if (!confirm(localizeText("确定删除该 Skill？"))) return;
       void runAction(() => api.deleteSkill(el.dataset.deleteSkill!));
     };
   });
@@ -4333,7 +4358,7 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLElement>("[data-delete-plugin]").forEach((el) => {
     el.onclick = () => {
-      if (!confirm("确定卸载该自定义插件及其附带技能？")) return;
+      if (!confirm(localizeText("确定卸载该自定义插件及其附带技能？"))) return;
       void runAction(() => api.deletePlugin(el.dataset.deletePlugin!));
     };
   });
@@ -4447,6 +4472,7 @@ function bindEvents(): void {
     const next = (e.target as HTMLSelectElement).value as LanguageMode;
     languagePref = next;
     saveLanguagePref(next);
+    syncLanguageToBackend();
     render();
   });
   document.getElementById("set-theme")?.addEventListener("change", (e) => {
@@ -4605,7 +4631,7 @@ function bindEvents(): void {
       }
     });
     document.getElementById("btn-reset-relay-secrets")?.addEventListener("click", () => {
-      if (!confirm("确定要重置配对密钥吗？旧二维码与已配对的手机将立即断开，需要重新扫码。")) return;
+      if (!confirm(localizeText("确定要重置配对密钥吗？旧二维码与已配对的手机将立即断开，需要重新扫码。"))) return;
       void runAction(() => api.resetRelaySecrets());
     });
   }
@@ -5107,6 +5133,7 @@ async function init(): Promise<void> {
   });
   snapshot = await api.getSnapshot();
   document.documentElement.dataset.platform = snapshot.platform || "darwin";
+  syncLanguageToBackend();
   render();
   maybeAutoPromptUpdate(snapshot);
 }

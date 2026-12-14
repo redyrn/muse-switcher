@@ -9,7 +9,7 @@ use crate::group_engine::{
   execute_local_cli_turn, execute_openai_api_turn, execute_plugin_webhook, parse_at_mentions,
   parse_skill_markdown, scan_local_skills_directory, serialize_skill_markdown,
   slugify_skill_name, summarize_latest_round, validate_custom_plugin_manifest, AccountQuotaEval,
-  EligibleMember,
+  EligibleMember, PromptLang,
 };
 use crate::models::{
   ensure_builtin_plugins, generate_random_hex, generate_relay_e2ee_key, load_store,
@@ -96,6 +96,16 @@ pub struct AppManager {
 }
 
 impl AppManager {
+  /// Stored resolved UI language, for startup surfaces (tray menu) built
+  /// before the renderer syncs. Falls back to legacy Chinese.
+  pub fn stored_language(&self) -> String {
+    self
+      .inner
+      .try_lock()
+      .map(|st| st.store.settings.language.clone())
+      .unwrap_or_else(|_| "zh-CN".to_string())
+  }
+
   pub fn new(app_version: &str) -> Self {
     let base = dirs::data_dir()
       .unwrap_or_else(|| PathBuf::from("."))
@@ -2424,13 +2434,25 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
         let gid = arg0.as_str().ok_or("缺少群聊 ID")?;
         {
           let mut st = self.inner.lock().await;
+          let lang = PromptLang::from_setting(&st.store.settings.language);
           let g = st.store.group_chats.iter_mut().find(|x| x.id == gid).ok_or("群聊不存在")?;
-          let summary = summarize_latest_round(g).ok_or("当前没有可沉淀的完整回复")?;
+          let summary = summarize_latest_round(g, lang).ok_or(match lang {
+            PromptLang::Zh => "当前没有可沉淀的完整回复",
+            PromptLang::En => "No complete reply to pin yet",
+            PromptLang::Id => "Belum ada balasan lengkap untuk disematkan",
+          })?;
           if !g.shared_context.trim().is_empty() {
             g.shared_context.push_str("\n\n");
           }
           g.shared_context.push_str(&summary);
-          st.notice = Some("已将本轮结论沉淀至群聊共享上下文".into());
+          st.notice = Some(
+            match lang {
+              PromptLang::Zh => "已将本轮结论沉淀至群聊共享上下文",
+              PromptLang::En => "Pinned this round's conclusion to the group shared context",
+              PromptLang::Id => "Kesimpulan ronde ini disematkan ke konteks bersama grup",
+            }
+            .into(),
+          );
         }
         Ok(serde_json::to_value(self.persist_and_emit(app).await).unwrap())
       }
@@ -2855,6 +2877,11 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
           let mut st = self.inner.lock().await;
           if let Some(t) = arg0.get("theme").and_then(|v| v.as_str()) {
             st.store.settings.theme = t.into();
+          }
+          if let Some(l) = arg0.get("language").and_then(|v| v.as_str()) {
+            if matches!(l, "zh-CN" | "en-US" | "id-ID") {
+              st.store.settings.language = l.into();
+            }
           }
           if let Some(m) = arg0.get("minimizeToTray").and_then(|v| v.as_bool()) {
             st.store.settings.minimize_to_tray = m;
@@ -3299,6 +3326,7 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
     }
     let (workflow_mode, jobs) = {
       let mut st = self.inner.lock().await;
+      let lang = PromptLang::from_setting(&st.store.settings.language);
       let g_idx = st.store.group_chats.iter().position(|g| g.id == group_id).ok_or("未找到群聊")?;
       let g_clone = st.store.group_chats[g_idx].clone();
       let eligible = Self::eligible_members_locked(&st, &g_clone);
@@ -3341,7 +3369,12 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
         id: uuid::Uuid::new_v4().to_string(),
         role: "user".into(),
         sender: None,
-        sender_name: "我".into(),
+        sender_name: match lang {
+          PromptLang::Zh => "我",
+          PromptLang::En => "Me",
+          PromptLang::Id => "Saya",
+        }
+        .into(),
         content: content.clone(),
         created_at_ms: ts,
         status: "done".into(),
@@ -3356,9 +3389,18 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
       let mut jobs: Vec<(EligibleMember, String, Option<String>)> = Vec::new();
       for (idx, (m, auto_ch)) in dispatch_list.into_iter().enumerate() {
         let stage = if g_clone.workflow_mode == "review" && total >= 2 {
-          if idx == 0 { Some("方案初稿".into()) }
-          else if idx == total - 1 && total >= 3 { Some("综合定稿".into()) }
-          else { Some("交叉评审".into()) }
+          let label = match (lang, idx == 0, idx == total - 1 && total >= 3) {
+            (PromptLang::Zh, true, _) => "方案初稿",
+            (PromptLang::Zh, _, true) => "综合定稿",
+            (PromptLang::Zh, _, _) => "交叉评审",
+            (PromptLang::En, true, _) => "Draft",
+            (PromptLang::En, _, true) => "Synthesis",
+            (PromptLang::En, _, _) => "Cross-Review",
+            (PromptLang::Id, true, _) => "Draf Awal",
+            (PromptLang::Id, _, true) => "Sintesis Akhir",
+            (PromptLang::Id, _, _) => "Tinjauan Silang",
+          };
+          Some(label.into())
         } else {
           None
         };
@@ -3481,8 +3523,9 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
     raw_content: &str,
     jobs: Vec<(EligibleMember, String, Option<String>)>,
   ) {
+    let lang = PromptLang::from_setting(&self.inner.lock().await.store.settings.language);
     let draft_job = &jobs[0];
-    let draft_instr = build_review_stage_instruction("draft", "", &draft_job.0.alias, &[]);
+    let draft_instr = build_review_stage_instruction("draft", "", &draft_job.0.alias, &[], lang);
     let Some((draft_m, draft_reply)) = self
       .run_member_turn_with_failover(
         app,
@@ -3497,13 +3540,17 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
       .await
     else {
       for rest in jobs.iter().skip(1) {
-        self.update_msg(app, group_id, &rest.1, Some("error"), None, Some(Some("初稿失败，评审已跳过".into())), true).await;
+        self.update_msg(app, group_id, &rest.1, Some("error"), None, Some(Some(match lang {
+          PromptLang::Zh => "初稿失败，评审已跳过",
+          PromptLang::En => "Draft failed; review skipped",
+          PromptLang::Id => "Draf gagal; tinjauan dilewati",
+        }.into())), true).await;
       }
       return;
     };
     let has_synth = jobs.len() >= 3;
     let crit_slice = if has_synth { &jobs[1..jobs.len() - 1] } else { &jobs[1..] };
-    let crit_instr = build_review_stage_instruction("critique", &draft_reply, &draft_m.alias, &[]);
+    let crit_instr = build_review_stage_instruction("critique", &draft_reply, &draft_m.alias, &[], lang);
     let mut critiques = Vec::new();
     for cj in crit_slice {
       if let Some((cm, cr)) = self
@@ -3515,7 +3562,7 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
     }
     if has_synth {
       if let Some(synth_job) = jobs.last() {
-        let synth_instr = build_review_stage_instruction("synthesis", &draft_reply, &draft_m.alias, &critiques);
+        let synth_instr = build_review_stage_instruction("synthesis", &draft_reply, &draft_m.alias, &critiques, lang);
         let _ = self
           .run_member_turn_with_failover(app, group_id, synth_job.0.clone(), &synth_job.1, raw_content, Some(&synth_instr), 0, synth_job.2.clone())
           .await;
@@ -3660,7 +3707,8 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
       let fp = format!("{}|{skills_fp}|{role}", g.shared_context);
       let sync_key = format!("{group_id}|{}", member.key.key_id());
       let include_k = member.key.kind != "muse" || st.group_context_synced.get(&sync_key).map(String::as_str) != Some(fp.as_str());
-      let prompts = build_group_member_prompt(&g, &member.key, &member.alias, &eligible, raw_content, stage_instr, include_k, hop_depth);
+      let lang = PromptLang::from_setting(&st.store.settings.language);
+      let prompts = build_group_member_prompt(&g, &member.key, &member.alias, &eligible, raw_content, stage_instr, include_k, hop_depth, lang);
       let ext = st.store.external_agents.iter().find(|e| e.id == member.key.id).cloned();
       (prompts, fp, sync_key, ext, st.store.site_adapter_overrides.clone())
     };

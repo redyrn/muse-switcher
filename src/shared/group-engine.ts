@@ -8,6 +8,60 @@ import type {
   MuseAccountRecord,
 } from "./types";
 
+export type GroupPromptLang = "zh-CN" | "en-US" | "id-ID";
+
+export const GROUP_PROMPT_LABELS: Record<
+  GroupPromptLang,
+  {
+    role: string;
+    roleSuffix: (role: string) => string;
+    sharedContext: string;
+    enabledSkills: string;
+    skillLine: (name: string, content: string) => string;
+    a2aRelay: (alias: string, peers: string, hopsLeft: number) => string;
+    stage: string;
+    currentQuestion: string;
+    footer: string;
+  }
+> = {
+  "zh-CN": {
+    role: "你的群聊角色",
+    roleSuffix: (role) => `你的群聊角色：${role}（请侧重从该视角回答）。`,
+    sharedContext: "[共享上下文]",
+    enabledSkills: "[已启用技能]",
+    skillLine: (name, content) => `- 《${name}》：${content}`,
+    a2aRelay: (alias, peers, hopsLeft) =>
+      `[A2A 接力规则] 你是「${alias}」。若需要其他成员继续补充或验证，可在回复末尾用 ${peers} 点名接力（剩余可接力 ${hopsLeft} 跳）；若结论已完整则无需点名。`,
+    stage: "[阶段要求]",
+    currentQuestion: "[当前问题]",
+    footer: "（请直接回答「当前问题」，不要复述上方方括号标题）",
+  },
+  "en-US": {
+    role: "Your Role",
+    roleSuffix: (role) => `Your group role: ${role} (answer mainly from that perspective).`,
+    sharedContext: "[Shared Context]",
+    enabledSkills: "[Enabled Skills]",
+    skillLine: (name, content) => `- "${name}": ${content}`,
+    a2aRelay: (alias, peers, hopsLeft) =>
+      `[A2A Relay Rules] You are "${alias}". If another member should continue or verify, mention them at the end of your reply with ${peers} (${hopsLeft} relay hops left); if your conclusion is complete, no mention is needed.`,
+    stage: "[Stage Requirements]",
+    currentQuestion: "[Current Question]",
+    footer: "(Answer the [Current Question] directly; do not repeat the bracketed headings above)",
+  },
+  "id-ID": {
+    role: "Peran Kamu",
+    roleSuffix: (role) => `Peran grup kamu: ${role} (jawablah terutama dari sudut pandang itu).`,
+    sharedContext: "[Konteks Bersama]",
+    enabledSkills: "[Skill Aktif]",
+    skillLine: (name, content) => `- "${name}": ${content}`,
+    a2aRelay: (alias, peers, hopsLeft) =>
+      `[Aturan Estafet A2A] Kamu adalah "${alias}". Jika anggota lain perlu melanjutkan atau memverifikasi, sebut mereka di akhir balasanmu dengan ${peers} (sisa ${hopsLeft} estafet); jika kesimpulanmu sudah lengkap, tidak perlu menyebut siapa pun.`,
+    stage: "[Ketentuan Tahap]",
+    currentQuestion: "[Pertanyaan Saat Ini]",
+    footer: "(Jawab langsung [Pertanyaan Saat Ini], jangan ulangi judul dalam kurung siku di atas)",
+  },
+};
+
 export function memberKeyId(key: MemberKey): string {
   return `${key.kind}:${key.id}`;
 }
@@ -68,6 +122,7 @@ export function parseAtMentions(
       after.startsWith("全体成员") ||
       after.startsWith("全体") ||
       after.startsWith("所有人") ||
+      (startsWithIgnoreCase(after, "semua") !== null && !isAsciiAlnum(after[5])) ||
       (startsWithIgnoreCase(after, "all") !== null && !isAsciiAlnum(after[3]))
     ) {
       mentionAll = true;
@@ -114,7 +169,7 @@ export function stripRoutingMentions(
   content: string,
   eligibleMembers: EligibleMember[]
 ): string {
-  const aliases = [...eligibleMembers.map((m) => m.alias), "全体成员", "全体", "所有人", "all", "muse", "api", "cli"].sort(
+  const aliases = [...eligibleMembers.map((m) => m.alias), "全体成员", "全体", "所有人", "semua", "all", "muse", "api", "cli"].sort(
     (a, b) => b.length - a.length
   );
 
@@ -158,6 +213,7 @@ export interface AutoRouteContext {
   lastAssignedMs: Map<string, number>;
   stickyChannelAccount: Map<string, MemberKey>;
   nowMs?: number;
+  lang?: GroupPromptLang;
 }
 
 /**
@@ -171,13 +227,21 @@ export function selectAutoChannelAccount(
   excluded: MemberKey[]
 ): EligibleMember {
   const now = ctx.nowMs ?? Date.now();
-  const channelLabel = channel === "muse" ? "Muse" : channel === "api" ? "OpenAI API" : "本地 CLI";
+  const lang = ctx.lang ?? "zh-CN";
+  const channelLabel =
+    channel === "muse" ? "Muse" : channel === "api" ? "OpenAI API" : lang === "zh-CN" ? "本地 CLI" : lang === "id-ID" ? "CLI Lokal" : "Local CLI";
   const candidatesRaw = eligibleMembers.filter(
     (m) => m.key.kind === channel && !excluded.some((ex) => memberKeysEqual(ex, m.key))
   );
 
   if (candidatesRaw.length === 0) {
-    throw new Error(`渠道「${channelLabel}」下暂无可用成员`);
+    throw new Error(
+      lang === "zh-CN"
+        ? `渠道「${channelLabel}」下暂无可用成员`
+        : lang === "id-ID"
+          ? `Tidak ada anggota tersedia di kanal "${channelLabel}"`
+          : `No available members on the "${channelLabel}" channel`
+    );
   }
 
   const usable: Array<{
@@ -228,7 +292,13 @@ export function selectAutoChannelAccount(
   }
 
   if (usable.length === 0) {
-    throw new Error(`渠道「${channelLabel}」下所有账号额度已耗尽或待授权`);
+    throw new Error(
+      lang === "zh-CN"
+        ? `渠道「${channelLabel}」下所有账号额度已耗尽或待授权`
+        : lang === "id-ID"
+          ? `Semua akun di kanal "${channelLabel}" kuotanya habis atau menunggu otorisasi`
+          : `All accounts on the "${channelLabel}" channel are out of quota or awaiting approval`
+    );
   }
 
   const stickyKey = ctx.stickyChannelAccount.get(`${ctx.group.id}:${channel}`);
@@ -262,6 +332,7 @@ export function buildGroupMemberPrompt(params: {
   includeKnowledge: boolean;
   hopDepth?: number;
   extraSkills?: GroupSharedSkill[];
+  lang?: GroupPromptLang;
 }): { systemPrompt: string; userPrompt: string; combinedWebPrompt: string } {
   const {
     group,
@@ -273,7 +344,9 @@ export function buildGroupMemberPrompt(params: {
     includeKnowledge,
     hopDepth = 0,
     extraSkills = [],
+    lang = "zh-CN",
   } = params;
+  const L = GROUP_PROMPT_LABELS[lang];
 
   const cleanQuestion = stripRoutingMentions(rawUserContent, eligibleMembers);
   const myRole = group.memberRoles.find((r) => memberKeysEqual(r.member, memberKey))?.role.trim() || "";
@@ -282,14 +355,14 @@ export function buildGroupMemberPrompt(params: {
   const sysSections: string[] = [];
   if (includeKnowledge) {
     if (myRole) {
-      sysSections.push(`你的群聊角色：${myRole}（请侧重从该视角回答）。`);
+      sysSections.push(L.roleSuffix(myRole));
     }
     if (group.sharedContext.trim()) {
-      sysSections.push(`[共享上下文]\n${group.sharedContext.trim().slice(0, 3200)}`);
+      sysSections.push(`${L.sharedContext}\n${group.sharedContext.trim().slice(0, 3200)}`);
     }
     if (allSkills.length > 0) {
-      const lines = allSkills.map((sk) => `- 《${sk.name.trim()}》：${sk.content.trim()}`);
-      sysSections.push(`[已启用技能]\n${lines.join("\n").slice(0, 4200)}`);
+      const lines = allSkills.map((sk) => L.skillLine(sk.name.trim(), sk.content.trim()));
+      sysSections.push(`${L.enabledSkills}\n${lines.join("\n").slice(0, 4200)}`);
     }
   }
 
@@ -298,15 +371,13 @@ export function buildGroupMemberPrompt(params: {
       .filter((m) => !memberKeysEqual(m.key, memberKey))
       .map((m) => `@${m.alias}`);
     if (peers.length > 0 && hopDepth < group.maxRelayHops) {
-      sysSections.push(
-        `[A2A 接力规则] 你是「${memberAlias}」。若需要其他成员继续补充或验证，可在回复末尾用 ${peers.join(" / ")} 点名接力（剩余可接力 ${group.maxRelayHops - hopDepth} 跳）；若结论已完整则无需点名。`
-      );
+      sysSections.push(L.a2aRelay(memberAlias, peers.join(" / "), group.maxRelayHops - hopDepth));
     }
   }
 
   const stageClean = (stageInstruction || "").trim();
   if (stageClean) {
-    sysSections.push(`[阶段要求]\n${stageClean}`);
+    sysSections.push(`${L.stage}\n${stageClean}`);
   }
 
   const systemPrompt = sysSections.join("\n\n");
@@ -316,11 +387,7 @@ export function buildGroupMemberPrompt(params: {
     return { systemPrompt: "", userPrompt, combinedWebPrompt: userPrompt };
   }
 
-  const combinedWebPrompt = [
-    systemPrompt,
-    `[当前问题]\n${userPrompt}`,
-    "（请直接回答「当前问题」，不要复述上方方括号标题）",
-  ].join("\n\n");
+  const combinedWebPrompt = [systemPrompt, `${L.currentQuestion}\n${userPrompt}`, L.footer].join("\n\n");
 
   return { systemPrompt, userPrompt, combinedWebPrompt };
 }
@@ -329,8 +396,61 @@ export function buildReviewStageInstruction(
   stage: "draft" | "critique" | "synthesis",
   draftText: string,
   draftAuthor: string,
-  critiques: Array<{ author: string; content: string }> = []
+  critiques: Array<{ author: string; content: string }> = [],
+  lang: GroupPromptLang = "zh-CN"
 ): string {
+  if (lang === "en-US") {
+    if (stage === "draft") {
+      return "You own the \u201cDraft\u201d stage: give a clear, actionable first version or core answer for the other members to cross-review.";
+    }
+    if (stage === "critique") {
+      return [
+        `You own the \u201cCross-Review\u201d stage. Here is the draft from \u201c${draftAuthor}\u201d:`,
+        "---",
+        draftText.slice(0, 3500),
+        "---",
+        "Point out gaps, boundary risks, flawed assumptions, or improvements, and suggest concrete fixes.",
+      ].join("\n");
+    }
+    const critiqueSummary = critiques
+      .map((c) => `[Review by ${c.author}]\n${c.content.slice(0, 1800)}`)
+      .join("\n\n");
+    return [
+      `You own the \u201cSynthesis\u201d stage. Here are the draft from \u201c${draftAuthor}\u201d and the reviews:`,
+      "--- Draft ---",
+      draftText.slice(0, 2500),
+      "--- Reviews ---",
+      critiqueSummary.slice(0, 4000),
+      "---",
+      "Absorb the good suggestions, fix the issues found, and output the final version.",
+    ].join("\n");
+  }
+  if (lang === "id-ID") {
+    if (stage === "draft") {
+      return "Kamu memegang tahap \u201cDraf Awal\u201d: berikan versi pertama atau jawaban inti yang jelas dan bisa dijalankan, untuk ditinjau silang anggota lain.";
+    }
+    if (stage === "critique") {
+      return [
+        `Kamu memegang tahap \u201cTinjauan Silang\u201d. Berikut draf dari \u201c${draftAuthor}\u201d:`,
+        "---",
+        draftText.slice(0, 3500),
+        "---",
+        "Tunjukkan kekurangan, risiko batas, asumsi yang keliru, atau hal yang bisa ditingkatkan, lalu usulkan perbaikan konkret.",
+      ].join("\n");
+    }
+    const critiqueSummary = critiques
+      .map((c) => `[Tinjauan dari ${c.author}]\n${c.content.slice(0, 1800)}`)
+      .join("\n\n");
+    return [
+      `Kamu memegang tahap \u201cSintesis Akhir\u201d. Berikut draf dari \u201c${draftAuthor}\u201d dan hasil tinjauannya:`,
+      "--- Draf ---",
+      draftText.slice(0, 2500),
+      "--- Tinjauan ---",
+      critiqueSummary.slice(0, 4000),
+      "---",
+      "Serap saran yang baik, perbaiki masalah yang ditemukan, lalu keluarkan versi final.",
+    ].join("\n");
+  }
   if (stage === "draft") {
     return "你负责「方案初稿」阶段：请先给出一份结构清晰、可落地的首版方案或核心解答，供后续成员交叉评审。";
   }
@@ -357,7 +477,10 @@ export function buildReviewStageInstruction(
   ].join("\n");
 }
 
-export function summarizeLatestRoundForContext(group: GroupChatRecord): string | null {
+export function summarizeLatestRoundForContext(
+  group: GroupChatRecord,
+  lang: GroupPromptLang = "zh-CN"
+): string | null {
   let lastUserIdx = -1;
   for (let i = group.messages.length - 1; i >= 0; i -= 1) {
     if (group.messages[i].role === "user") {
@@ -373,10 +496,16 @@ export function summarizeLatestRoundForContext(group: GroupChatRecord): string |
   if (replies.length === 0) return null;
 
   const topic = userMsg.content.replace(/\s+/g, " ").trim().slice(0, 42);
-  const lines = [`[本轮结论汇总 · ${topic}]`];
+  const heading =
+    lang === "en-US"
+      ? `[Round Summary \u00b7 ${topic}]`
+      : lang === "id-ID"
+        ? `[Ringkasan Ronde \u00b7 ${topic}]`
+        : `[本轮结论汇总 \u00b7 ${topic}]`;
+  const lines = [heading];
   for (const rep of replies) {
     const snippet = rep.content.replace(/\s+/g, " ").trim().slice(0, 320);
-    const stageTag = rep.stageLabel ? `（${rep.stageLabel}）` : "";
+    const stageTag = rep.stageLabel ? (lang === "zh-CN" ? `（${rep.stageLabel}）` : ` (${rep.stageLabel})`) : "";
     lines.push(`- ${rep.senderName}${stageTag}: ${snippet}`);
   }
   return lines.join("\n");

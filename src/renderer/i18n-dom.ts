@@ -1,3 +1,5 @@
+import { translateEnToId } from "./i18n-id";
+
 /**
  * Comprehensive English UI localization pass for Muse Switcher.
  * Ensures switching Language -> English translates the entire desktop shell
@@ -509,6 +511,149 @@ const EXACT_PHRASES: Record<string, string> = {
   "技能库": "Skills",
   "插件": "Plugins",
   "释放后台容器内存": "Free Background WebView Memory",
+  // Backend notices / errors / updater messages (surfaced via toast & modals)
+  "下载更新包失败": "Failed to download the update package",
+  "正在启动安装程序…": "Starting the installer…",
+  "解析版本信息失败": "Failed to parse version information",
+  "正在下载 Windows 安装包…": "Downloading the Windows installer…",
+  "正在检查 GitHub 最新版本…": "Checking GitHub for the latest version…",
+  "当前 Release 暂未包含 Windows 安装包，请点「前往 GitHub」手动下载":
+    "This release has no Windows installer yet. Open GitHub to download manually.",
+  "发送内容不能为空": "Message cannot be empty",
+  "消息内容不能为空": "Message cannot be empty",
+  "发送失败": "Send failed",
+  "发送失败，请确认账号已登录且页面加载完成": "Send failed. Make sure the account is signed in and the page has loaded.",
+  "回复异常": "Reply error",
+  "外部成员已被删除": "External member was deleted",
+  "当前群聊没有可用的在线成员": "No available online members in this group",
+  "未找到群聊": "Group chat not found",
+  "群聊不存在": "Group chat not found",
+  "未找到可重试消息": "No message available to retry",
+  "缺少原始提问": "Original question is missing",
+  "等待回复超时": "Timed out waiting for a reply",
+  "等待账号就绪超时": "Timed out waiting for the account to become ready",
+  "已保存常用指令": "Quick prompt saved",
+  "已保存账号配置": "Account settings saved",
+  "已关闭手机互联": "Mobile Relay turned off",
+  "已开启手机互联（Muse Relay）": "Mobile Relay turned on (Muse Relay)",
+  "已创建独立隔离 Muse 账号容器": "Created an isolated Muse account container",
+  "已清理该账号会话，请重新登录": "Cleared this account's session. Please sign in again.",
+  "已自动切换到额度最充裕的账号": "Switched to the account with the most quota",
+  "已切换至最充裕账号并填入交接上下文": "Switched to the best-quota account and inserted handoff context",
+  "当前未选中 Muse 账号": "No Muse account selected",
+  "当前页面未检测到可导出的对话消息": "No exportable conversation found on this page",
+  "暂无其他可用账号": "No other available accounts",
+  "暂无其他可用账号可接力续聊": "No other available account to continue the conversation",
+  "暂无可用账号": "No available accounts",
+  "名称不能为空": "Name cannot be empty",
+  "标题和内容不能为空": "Title and content cannot be empty",
+  "Skill 名称不能为空": "Skill name cannot be empty",
+  "技能不存在": "Skill not found",
+  "插件不存在": "Plugin not found",
+  "插件未启用": "Plugin is not enabled",
+  "内置插件不支持删除": "Built-in plugins cannot be deleted",
+  "Webhook 不存在": "Webhook not found",
+  "WebDAV 配置无效": "Invalid WebDAV configuration",
+  "站点适配 JSON 格式无效": "Invalid site adapter JSON",
+  "下载未完成": "Download incomplete",
+  "主窗口不存在": "Main window not found",
+  "方案初稿": "Draft",
+  "交叉评审": "Cross-Review",
+  "综合定稿": "Synthesis",
+  "初稿失败，评审已跳过": "Draft failed; review skipped",
+  "当前没有可沉淀的完整回复": "No complete reply to pin yet",
+  "已将本轮结论沉淀至群聊共享上下文": "Pinned this round's conclusion to the group shared context",
+  // Relay diagnostics, backup/cookie/proxy errors, seeded labels
+  "中继地址格式": "Relay URL Format",
+  "中继地址格式无效": "Invalid relay URL format",
+  "地址格式不正确，请填写如 wss://muse-switcher-relay.xxx.workers.dev":
+    "Invalid address format. Use e.g. wss://muse-switcher-relay.xxx.workers.dev",
+  "请填写 Cloudflare Worker 部署完成后显示的 workers.dev 域名（支持直接粘贴 https:// 或 wss://）。":
+    "Enter the workers.dev domain shown after deploying the Cloudflare Worker (https:// or wss:// both work).",
+  "中继服务可达性 (/health)": "Relay Reachability (/health)",
+  "初始化网络检测失败": "Network check failed to start",
+  "请检查系统网络配置": "Check your system network settings",
+  "返回 HTTP 404（未找到中继路由）": "Returned HTTP 404 (relay route not found)",
+  "该域名上未部署 Muse 中继服务（HTTP 404）": "No Muse relay service deployed on this domain (HTTP 404)",
+  "请确认已进入仓库的 relay-worker 目录执行 npx wrangler deploy，而不是在根目录或 Cloudflare Pages 部署。":
+    "Make sure you ran npx wrangler deploy inside the relay-worker directory, not the repo root or Cloudflare Pages.",
+  "请检查是否填错了域名，或 Worker 是否已正常上线。": "Check the domain spelling and that the Worker is deployed.",
+  "无法连接到中继服务器": "Cannot connect to the relay server",
+  "请确认电脑网络/代理畅通，且域名拼写正确。": "Check your network/proxy and the domain spelling.",
+  "连接被服务器立即关闭": "Connection closed immediately by the server",
+  "实时加密通道握手 (WebSocket)": "Encrypted Channel Handshake (WebSocket)",
+  "HTTP 可达但 WebSocket 通道握手失败": "HTTP reachable but WebSocket handshake failed",
+  "常见原因：1) 本地代理未开启 WebSocket 转发；2) Worker 未包含 Durable Objects（请在 relay-worker 目录重新执行 npx wrangler deploy）。":
+    "Common causes: 1) local proxy blocks WebSocket; 2) Worker lacks Durable Objects (re-run npx wrangler deploy in relay-worker).",
+  "等待中继握手响应超时（6秒）": "Relay handshake timed out (6s)",
+  "WebSocket 握手超时": "WebSocket handshake timed out",
+  "请检查代理/防火墙是否阻止了 WebSocket 连接。": "Check whether your proxy/firewall blocks WebSocket connections.",
+  "端到端加密密钥无效，请点击重置配对密钥": "Invalid E2EE key. Reset the pairing secret.",
+  "公网中继连接超时，正在重连…": "Public relay connection timed out; reconnecting…",
+  "代理地址格式无效，请使用 http://、https:// 或 socks5://": "Invalid proxy address. Use http://, https://, or socks5://",
+  "不支持的代理协议，仅支持 http / https / socks5": "Unsupported proxy protocol. Only http / https / socks5 are supported.",
+  "代理地址缺少主机名": "Proxy address is missing a hostname",
+  "Cookie 内容为空": "Cookie content is empty",
+  "未解析到有效的 Muse / Meta Cookie": "No valid Muse / Meta cookies found",
+  "旧版导出 JSON 格式无效": "Invalid legacy export JSON",
+  "未在文件中找到账号数组": "No account array found in the file",
+  "加密口令至少需要 4 位字符": "Encryption passphrase needs at least 4 characters",
+  "加密口令长度至少需要 4 位": "Encryption passphrase needs at least 4 characters",
+  "请输入至少 4 位解密口令": "Enter a decryption passphrase of at least 4 characters",
+  "初始化加密器失败": "Failed to initialize encryption",
+  "加密备份失败": "Failed to encrypt the backup",
+  "密文异常": "Ciphertext is corrupted",
+  "备份文件格式无效": "Invalid backup file format",
+  "备份文件内容格式无效": "Invalid backup file content",
+  "备份文件不是合法的 JSON 格式": "Backup file is not valid JSON",
+  "不支持的备份文件格式": "Unsupported backup file format",
+  "不支持的备份文件格式（需要 .musebackup 加密备份）": "Unsupported backup format (needs an encrypted .musebackup file)",
+  "备份加密头无效": "Invalid backup encryption header",
+  "备份数据结构损坏": "Backup data structure is corrupted",
+  "解密初始化失败": "Failed to initialize decryption",
+  "口令错误或备份文件已损坏": "Wrong passphrase or corrupted backup file",
+  "解密失败：口令不正确或备份文件已损坏": "Decryption failed: wrong passphrase or corrupted backup file",
+  "解密后内容解析失败": "Failed to parse decrypted content",
+  "旧版扩展导出文件不是合法 JSON": "Legacy extension export is not valid JSON",
+  "未检测到旧版 Muse Switcher 扩展的 profiles 字段": "No profiles field found in the legacy Muse Switcher extension export",
+  "profiles 格式无效": "Invalid profiles format",
+  "旧版扩展备份中没有任何可导入的账号": "No importable accounts in the legacy extension backup",
+  "请填写 WebDAV 地址": "Enter the WebDAV URL",
+  "WebDAV 地址格式无效": "Invalid WebDAV URL",
+  "请输入有效的 WebDAV 地址（https://...）": "Enter a valid WebDAV URL (https://...)",
+  "请输入有效的 WebDAV 地址": "Enter a valid WebDAV URL",
+  "公网 WebDAV 仅支持 HTTPS（局域网地址可使用 HTTP）": "Public WebDAV requires HTTPS (HTTP allowed on LAN only)",
+  "连接成功，云端已存在同步文件": "Connected. A sync file already exists in the cloud.",
+  "连接成功，云端尚无备份文件（上传后自动创建）": "Connected. No cloud backup yet (created on first upload).",
+  "云端尚未找到备份文件，请先在另一端点击加密上传": "No cloud backup found yet. Upload from the other device first.",
+  "创建网络客户端失败": "Failed to create the network client",
+  "Cookie JSON 语法无效，请检查粘贴内容是否完整": "Invalid Cookie JSON. Check the pasted content is complete.",
+  "JSON 必须是 Cookie 数组或包含 cookies 数组的对象": "JSON must be a cookie array or an object containing a cookies array",
+  "未能从粘贴内容中解析出有效 Cookie，支持 JSON、Netscape cookies.txt 或 Cookie 请求头":
+    "No valid cookies parsed from the pasted content. JSON, Netscape cookies.txt, and Cookie headers are supported.",
+  "总结要点": "Summarize Key Points",
+  "核查来源": "Verify Sources",
+  "转成表格": "Convert to Table",
+  "继续深入": "Go Deeper",
+  "深度调研简报": "Deep Research Brief",
+  "严格代码评审": "Strict Code Review",
+  "精炼中文表达": "Concise Expression",
+  "Muse 自动授权确认守护": "Muse Auto-Approval Guard",
+  "页内 Skill 快捷指令 (/slash)": "In-Page Skill Shortcuts (/slash)",
+  "Muse 对话导出 Markdown": "Muse Conversation Markdown Export",
+  "Muse 页面布局与样式增强": "Muse Page Layout & Style Enhancements",
+  "后台保活与额度自动巡检": "Background Keep-Alive & Quota Checks",
+  "中英互译（信达雅）": "Translate (ZH/EN)",
+  "通用适配兜底": "Generic Adapter Fallback",
+  "确定清理该账号隔离容器内的所有登录态并重新登录？": "Clear all sign-in sessions in this account's isolated container and sign in again?",
+  "确定删除该账号及其隔离容器数据？": "Delete this account and its isolated container data?",
+  "确定删除该群聊？": "Delete this group chat?",
+  "开启新话题：点击「确定」保留共享上下文，点击「取消」同时清空共享上下文。":
+    "Start a new topic: OK keeps the shared context, Cancel also clears it.",
+  "确定删除该 Skill？": "Delete this Skill?",
+  "确定卸载该自定义插件及其附带技能？": "Uninstall this custom plugin and its bundled skills?",
+  "确定要重置配对密钥吗？旧二维码与已配对的手机将立即断开，需要重新扫码。":
+    "Reset the pairing secret? Old QR codes and paired phones will disconnect immediately and must re-scan.",
 };
 
 const REGEX_RULES: Array<[RegExp, string]> = [
@@ -587,6 +732,20 @@ const REGEX_RULES: Array<[RegExp, string]> = [
   [/^(\d+)\s*个账号等待确认\/批准$/, "$1 account(s) awaiting approval"],
   [/^等待账号就绪超时（Warming up，(\d+) 秒），消息未发送，可点击重试$/, "Timed out waiting for the account to become ready (Warming up, $1s). Message not sent; click Retry."],
   [/^该账号登录态已失效或等待授权确认，请前往该账号页面处理后重试$/, "This account is signed out or awaiting approval. Open its page to fix it, then retry."],
+  [/^检查更新失败[：:]\s*(.+)$/, "Update check failed: $1"],
+  [/^无法连接 GitHub Releases[：:]\s*(.+)$/, "Cannot reach GitHub Releases: $1"],
+  [/^检查更新返回 HTTP\s*(\d+)$/, "Update check returned HTTP $1"],
+  [/^发现新版本\s*v([\d.]+)$/, "New version v$1 available"],
+  [/^当前已是最新版本\s*v([\d.]+)$/, "You're up to date (v$1)"],
+  [/^网络波动，正在第\s*(\d+)\s*次重试下载…$/, "Network hiccup; retrying download (attempt $1)…"],
+  [/^下载更新包失败[：:]\s*(.+)$/, "Failed to download the update package: $1"],
+  [/^下载返回 HTTP\s*(\d+)$/, "Download returned HTTP $1"],
+  [/^创建临时安装文件失败[：:]\s*(.+)$/, "Failed to create the temporary installer file: $1"],
+  [/^正在下载 Windows 安装包（([\d.]+) MB）…$/, "Downloading the Windows installer ($1 MB)…"],
+  [/^下载中断[：:]\s*(.+)$/, "Download interrupted: $1"],
+  [/^下载文件不完整（仅\s*(\d+)\s*字节）$/, "Downloaded file is incomplete ($1 bytes only)"],
+  [/^无法启动安装程序[：:]\s*(.+)$/, "Failed to start the installer: $1"],
+  [/^缺少\s*(.+)$/, "Missing $1"],
 ];
 
 const EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -639,27 +798,38 @@ export function translateZhToEn(raw: string): string {
   return raw;
 }
 
+/** Chinese (or already-English) UI text -> Indonesian, via the English pass. */
+export function translateZhToId(raw: string): string {
+  if (!raw) return raw;
+  return translateEnToId(translateZhToEn(raw));
+}
+
 const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "TEXTAREA", "CODE", "PRE"]);
 
-export function pickLocalizedReleaseNotes(raw: string, lang: "zh-CN" | "en-US"): string {
+export function pickLocalizedReleaseNotes(raw: string, lang: "zh-CN" | "en-US" | "id-ID"): string {
   const text = (raw || "").trim();
   if (!text) return "";
   const enMatch = text.match(/(?:^|\n)#{1,3}\s*English\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/i);
   const zhMatch = text.match(/(?:^|\n)#{1,3}\s*中文\s*\n([\s\S]*?)(?=\n#{1,3}\s|$)/);
-  if (lang === "en-US" && enMatch?.[1]?.trim()) return enMatch[1].trim();
+  if ((lang === "en-US" || lang === "id-ID") && enMatch?.[1]?.trim()) return enMatch[1].trim();
   if (lang === "zh-CN" && zhMatch?.[1]?.trim()) return zhMatch[1].trim();
   return text;
 }
 
 export function applyEnglishDomPass(root: HTMLElement): void {
+  applyLocalizedDomPass(root, "en-US");
+}
+
+export function applyLocalizedDomPass(root: HTMLElement, lang: "en-US" | "id-ID"): void {
+  const translate = lang === "id-ID" ? translateZhToId : translateZhToEn;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let node: Node | null = walker.nextNode();
   while (node) {
     const parent = node.parentElement;
     if (parent && !SKIP_TAGS.has(parent.tagName) && !parent.closest('[data-no-i18n="1"]')) {
       const val = node.nodeValue;
-      if (val && /[\u4e00-\u9fff]/.test(val)) {
-        const next = translateZhToEn(val);
+      if (val && (/[\u4e00-\u9fff]/.test(val) || lang === "id-ID")) {
+        const next = translate(val);
         if (next !== val) node.nodeValue = next;
       }
     }
@@ -669,13 +839,13 @@ export function applyEnglishDomPass(root: HTMLElement): void {
   root.querySelectorAll<HTMLElement>("[placeholder], [title]").forEach((el) => {
     if (el.closest('[data-no-i18n="1"]')) return;
     const ph = el.getAttribute("placeholder");
-    if (ph && /[\u4e00-\u9fff]/.test(ph)) {
-      const next = translateZhToEn(ph);
+    if (ph && (/[\u4e00-\u9fff]/.test(ph) || lang === "id-ID")) {
+      const next = translate(ph);
       if (next !== ph) el.setAttribute("placeholder", next);
     }
     const title = el.getAttribute("title");
-    if (title && /[\u4e00-\u9fff]/.test(title)) {
-      const next = translateZhToEn(title);
+    if (title && (/[\u4e00-\u9fff]/.test(title) || lang === "id-ID")) {
+      const next = translate(title);
       if (next !== title) el.setAttribute("title", next);
     }
   });

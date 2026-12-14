@@ -49,9 +49,18 @@ pub fn run() {
   tauri::Builder::default()
     .manage(Arc::clone(&mgr))
     .setup(move |app| {
-      let show_item = MenuItemBuilder::with_id("tray_toggle", "显示 / 隐藏 Muse Switcher").build(app)?;
-      let upd_item = MenuItemBuilder::with_id("tray_update", "检查更新…").build(app)?;
-      let quit_item = MenuItemBuilder::with_id("tray_quit", "退出 Muse Switcher").build(app)?;
+      let (show_label, upd_label, quit_label) = match mgr.stored_language().as_str() {
+        "en-US" => ("Show / Hide Muse Switcher", "Check for Updates…", "Quit Muse Switcher"),
+        "id-ID" => (
+          "Tampilkan / Sembunyikan Muse Switcher",
+          "Cek Pembaruan…",
+          "Keluar dari Muse Switcher",
+        ),
+        _ => ("显示 / 隐藏 Muse Switcher", "检查更新…", "退出 Muse Switcher"),
+      };
+      let show_item = MenuItemBuilder::with_id("tray_toggle", show_label).build(app)?;
+      let upd_item = MenuItemBuilder::with_id("tray_update", upd_label).build(app)?;
+      let quit_item = MenuItemBuilder::with_id("tray_quit", quit_label).build(app)?;
       let tray_menu = MenuBuilder::new(app)
         .item(&show_item)
         .item(&upd_item)
