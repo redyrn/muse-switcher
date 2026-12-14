@@ -57,3 +57,20 @@ test('frontend test import reuses real runImport path', () => {
   // Hook runs only after state load, so merge is not overwritten.
   assert.match(mainJs, /state = loaded;\s*\n\s*render\(\);\s*\n\s*checkTestImport\(\);/);
 });
+
+// Native file picker: Android WebView ignores <input type=file> taps
+// (Realme 8 Pro field video), so in-app picking must go through the
+// dialog plugin; web preview keeps the plain input fallback.
+test('native backup picker wired in Rust + frontend, web fallback kept', () => {
+  assert.match(libRs, /tauri_plugin_dialog::init\(\)/);
+  assert.match(libRs, /tauri_plugin_fs::init\(\)/);
+  assert.match(libRs, /async fn pick_backup_file/);
+  assert.match(libRs, /pick_file\(/);
+  assert.match(libRs, /read_to_string\(path\)/);
+  const picker = mainJs.slice(mainJs.indexOf('function pickBackupNative'));
+  assert.match(picker, /invoke\('pick_backup_file'\)/);
+  assert.match(picker, /backupContentCache = picked\.content/);
+  // Only intercept the label inside Tauri; browser preview uses input.
+  assert.match(mainJs, /if \(!tauriInvoke\) return; \/\/ web preview/);
+  assert.match(html, /class="file-picker" for="backupFile"/);
+});

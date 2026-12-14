@@ -81,6 +81,90 @@ async fn import_backup(
   .map_err(|_| "Impor gagal dijalankan".to_string())?
 }
 
+// ------------------------------------------------------- native file picker
+//
+// Android WebView (wry) does not implement onShowFileChooser, so tapping
+// <input type=file> does nothing on-device (Realme 8 Pro, 2026-12-14).
+// The dialog plugin opens the native SAF picker instead; on Android it
+// returns a content:// URI, which std::fs cannot open — the fs plugin
+// reads it through the ContentResolver. Content is returned immediately
+// (same immediate-read contract as the web input path) so no URI
+// permission can expire before the user presses Impor.
+
+#[derive(serde::Serialize)]
+struct PickedBackupFile {
+  name: String,
+  content: String,
+}
+
+/// Best-effort display name from a filesystem path or content:// URI
+/// (last segment, percent-decoded; SAF document ids encode '/' as %2F).
+fn picked_display_name(raw: &str) -> String {
+  let mut decoded = String::with_capacity(raw.len());
+  let bytes = raw.as_bytes();
+  let mut i = 0;
+  while i < bytes.len() {
+    if bytes[i] == b'%'
+      && i + 2 < bytes.len()
+      && (bytes[i + 1] as char).is_ascii_hexdigit()
+      && (bytes[i + 2] as char).is_ascii_hexdigit()
+    {
+      let hex = &raw[i + 1..i + 3];
+      if let Ok(byte) = u8::from_str_radix(hex, 16) {
+        decoded.push(byte as char);
+        i += 3;
+        continue;
+      }
+    }
+    decoded.push(bytes[i] as char);
+    i += 1;
+  }
+  let name = decoded
+    .rsplit(['/', ':'])
+    .next()
+    .unwrap_or("")
+    .trim()
+    .to_string();
+  if name.is_empty() {
+    "file backup".to_string()
+  } else {
+    name
+  }
+}
+
+#[tauri::command]
+async fn pick_backup_file(app: AppHandle) -> Result<Option<PickedBackupFile>, String> {
+  use tauri_plugin_dialog::DialogExt;
+  use tauri_plugin_fs::FsExt;
+
+  let (tx, rx) = std::sync::mpsc::channel();
+  app
+    .dialog()
+    .file()
+    .set_title("Pilih file backup (.musebackup / .json)")
+    .pick_file(move |picked| {
+      let _ = tx.send(picked);
+    });
+  // pick_file is callback-based (SAF activity result); wait off-thread so
+  // the UI never blocks while the picker is open. No timeout: the user
+  // may browse as long as they like, cancelling resolves with None.
+  let picked = tauri::async_runtime::spawn_blocking(move || rx.recv())
+    .await
+    .map_err(|_| "Pemilih file gagal dijalankan".to_string())?
+    .map_err(|_| "Pemilih file gagal dijalankan".to_string())?;
+  let Some(path) = picked else {
+    return Ok(None); // user cancelled
+  };
+  let name = picked_display_name(&path.to_string());
+  let content = app
+    .fs()
+    .read_to_string(path)
+    .map_err(|e| format!("File tidak bisa dibaca: {e}"))?;
+  if content.len() > 50 * 1024 * 1024 {
+    return Err("File backup terlalu besar (maksimal 50 MB)".to_string());
+  }
+  Ok(Some(PickedBackupFile { name, content }))
+}
 
 // ------------------------------------------------- emulator import-flow test
 //
@@ -239,6 +323,8 @@ fn close_muse(app: AppHandle) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
+    .plugin(tauri_plugin_dialog::init())
+    .plugin(tauri_plugin_fs::init())
     .setup(|app| {
       // Desktop only: keep the muse.ai child webview glued below the
       // account bar on resize. On mobile muse.ai is its own fullscreen
@@ -265,6 +351,7 @@ pub fn run() {
       load_state,
       save_state,
       import_backup,
+      pick_backup_file,
       take_test_import,
       open_muse,
       close_muse

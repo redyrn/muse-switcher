@@ -10,6 +10,8 @@
  *          groups: [{ id, name, memberCount }],
  *          cookieAccountCount: number, source: string }
  *     or throws an error string.
+ *   invoke('pick_backup_file') -> { name, content } | null (native SAF
+ *     picker; Android WebView ignores <input type=file> taps)
  *   invoke('open_muse')  -> opens muse.ai child webview below the top 64px
  *   invoke('close_muse') -> closes it
  *
@@ -648,6 +650,48 @@
     $('addAccountForm').addEventListener('submit', submitAddAccount);
     $('cancelAddAccount').addEventListener('click', function () {
       $('addAccountDialog').close();
+    });
+
+    // Native picker di aplikasi Android: WebView tidak membuka
+    // <input type=file> saat label diketuk (temuan Realme 8 Pro).
+    // Di pratinjau web (tanpa Tauri) label tetap membuka input file.
+    var pickingBackup = false;
+    function pickBackupNative() {
+      if (pickingBackup) return;
+      pickingBackup = true;
+      invoke('pick_backup_file')
+        .then(function (picked) {
+          if (!picked || !picked.content) return; // dibatalkan user
+          if (picked.content.length > MAX_BACKUP_BYTES) {
+            showToast('File backup terlalu besar (maksimal 50 MB).');
+            return;
+          }
+          // Isi file sudah dibaca Rust SEKARANG (izin URI tidak sempat
+          // kedaluwarsa), sama seperti jalur input file di web.
+          backupContentCache = picked.content;
+          backupFileNameCache = picked.name || 'file backup';
+          $('backupFileName').textContent = backupFileNameCache;
+          document.querySelector('.file-picker').classList.add('has-file');
+        })
+        .catch(function (err) {
+          showToast(errorMessage(err, 'Pemilih file gagal dibuka. Coba lagi.'));
+        })
+        .then(function () {
+          pickingBackup = false;
+        });
+    }
+    var filePickerLabel = document.querySelector('.file-picker');
+    filePickerLabel.addEventListener('click', function (event) {
+      if (!tauriInvoke) return; // web preview: input file biasa
+      event.preventDefault();
+      pickBackupNative();
+    });
+    filePickerLabel.addEventListener('keydown', function (event) {
+      if (!tauriInvoke) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        pickBackupNative();
+      }
     });
 
     $('backupFile').addEventListener('change', function (event) {
