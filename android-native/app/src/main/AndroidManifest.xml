@@ -2,11 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- Android 11+/13 scoped storage hides Download backup files from the
+         built-in scan; all-files access is requested in Settings on tap. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <queries>
         <intent><action android:name="android.intent.action.OPEN_DOCUMENT" /><data android:mimeType="*/*" /></intent>
         <intent><action android:name="android.intent.action.GET_CONTENT" /><data android:mimeType="*/*" /></intent>
     </queries>
-    <application android:label="Muse Switcher" android:theme="@style/Theme.MuseSwitcher" android:allowBackup="false" android:usesCleartextTraffic="false">
+    <application android:label="Muse Switcher" android:theme="@style/Theme.MuseSwitcher" android:allowBackup="false" android:usesCleartextTraffic="false" android:requestLegacyExternalStorage="true">
         <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -163,6 +166,51 @@ fun App() {
             if (picking) { finishPicking(); toast("Pemilih file sistem tidak merespons. Pakai daftar dari folder Download.") }
         }
     }
+    // v0.1.3 (Realme Android 13 field proof): backup file clearly in
+    // Download (101 KB) but built-in list empty — scoped storage hides
+    // other apps' files from MediaStore + File API. Fix: all-files
+    // access (MANAGE_EXTERNAL_STORAGE) via Settings, then auto re-scan
+    // on return so Redy never has to tap Pilih file twice.
+    var awaitingAllFiles by remember { mutableStateOf(false) }
+    fun isAllFilesManager(): Boolean =
+        Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
+    fun onReturnFromAllFilesSettings() {
+        if (!awaitingAllFiles) return
+        awaitingAllFiles = false
+        if (isAllFilesManager()) toast("Akses semua file aktif. Memindai folder Download…")
+        else toast("Akses semua file belum diaktifkan, daftar file tetap ditampilkan seadanya.")
+        builtInList()
+    }
+    val allFilesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()) { onReturnFromAllFilesSettings() }
+    // Backup trigger: some OEM Settings screens return without a result
+    // callback; ON_RESUME catches the return either way (flag consumed
+    // once, so no double scan).
+    DisposableEffect(ctx) {
+        val lifecycle = (ctx as? ComponentActivity)?.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) onReturnFromAllFilesSettings()
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
+    fun requestAllFilesAccess() {
+        toast("Android 13 membatasi folder Download. Aktifkan \u201CIzinkan akses untuk mengelola semua file\u201D untuk Muse Switcher, lalu kembali \u2014 daftar backup dipindai otomatis.")
+        awaitingAllFiles = true
+        finishPicking()
+        val appIntent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:" + ctx.packageName))
+        val allIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        try { allFilesLauncher.launch(appIntent) }
+        catch (e: Exception) {
+            try { allFilesLauncher.launch(allIntent) }
+            catch (e2: Exception) {
+                awaitingAllFiles = false
+                toast("Pengaturan akses semua file gagal dibuka: ${e2.message}")
+                builtInList()
+            }
+        }
+    }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) toast("Izin penyimpanan ditolak, daftar file tetap ditampilkan.")
         builtInList()
@@ -171,8 +219,13 @@ fun App() {
     fun pickFile() {
         if (picking) { finishPicking() } // never stay stuck: tap resets
         picking = true
-        // Android <=32: storage permission helps the direct File scan.
-        // Android 13+: permission no longer exists; scan immediately.
+        // Android 11+/13: scoped storage hides Download backups; all-files
+        // access first (Settings), auto re-scan on return. Once granted,
+        // the direct File scan sees Download/Documents.
+        if (PickerLogic.shouldRequestAllFilesAccess(Build.VERSION.SDK_INT, isAllFilesManager())) {
+            requestAllFilesAccess(); return
+        }
+        // Android <=32 without all-files flow: storage permission helps scan.
         val granted = ContextCompat.checkSelfPermission(
             ctx, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         if (PickerLogic.shouldRequestStoragePermission(Build.VERSION.SDK_INT, granted)) {
@@ -218,7 +271,7 @@ fun App() {
             when (tab) {
                 0 -> {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF3A2A1C))) {
-                        Text("Native v0.1.2 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
+                        Text("Native v0.1.3 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
                             Modifier.padding(14.dp), color = Color(0xFFF0C9A8))
                     }
                     Spacer(Modifier.height(16.dp))
@@ -281,7 +334,7 @@ fun App() {
                     }
                     Spacer(Modifier.height(24.dp))
                     Text("Tentang", fontWeight = FontWeight.Bold)
-                    Text("Muse Switcher Android Native v0.1.2 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
+                    Text("Muse Switcher Android Native v0.1.3 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
                     Spacer(Modifier.height(16.dp))
                     OutlinedButton(onClick = {
                         scope.launch { withContext(Dispatchers.IO) { StateStore.clear(ctx) }
@@ -297,7 +350,7 @@ fun App() {
             title = { Text("Pilih file backup") },
             text = {
                 Column {
-                    if (files.isEmpty()) Text("Tidak ada file .musebackup/.json di folder Download atau Documents. Pindahkan file backup ke folder Download dulu, lalu ketuk Pilih file lagi.", color = Muted)
+                    if (files.isEmpty()) Text("Tidak ada file .musebackup/.json yang terlihat di folder Download atau Documents. Pastikan file backup ada di folder Download dan akses semua file aktif, lalu ketuk Pilih file lagi.", color = Muted)
                     LazyColumn {
                     items(files) { f ->
                         Column(Modifier.fillMaxWidth().clickable {
@@ -309,6 +362,8 @@ fun App() {
                     }
                     }
                     Spacer(Modifier.height(8.dp))
+                    if (PickerLogic.shouldRequestAllFilesAccess(Build.VERSION.SDK_INT, isAllFilesManager()))
+                        TextButton(onClick = { foundFiles = null; requestAllFilesAccess() }) { Text("Izinkan akses semua file") }
                     TextButton(onClick = { foundFiles = null; systemPicker() }) { Text("Buka pemilih file sistem") }
                 }
             },
@@ -326,7 +381,7 @@ fun scanBackupFiles(ctx: android.content.Context): Pair<List<FoundFile>, List<St
     val errors = mutableListOf<String>()
     fun add(name: String, uri: Uri, loc: String) {
         if (name.endsWith(".musebackup", true) || name.endsWith(".json", true))
-            found.putIfAbsent(name.lowercase() + "|" + uri, FoundFile(name, uri, loc))
+            found.putIfAbsent(name.lowercase() + "|" + loc.trim('/').lowercase(), FoundFile(name, uri, loc))
     }
     if (Build.VERSION.SDK_INT >= 29) {
         // MediaStore Downloads collection (proper Android 10+/13 path).
@@ -369,7 +424,10 @@ fun scanBackupFiles(ctx: android.content.Context): Pair<List<FoundFile>, List<St
         ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) to "Folder aplikasi/Download")
     for ((dir, loc) in dirs) {
         try {
-            dir?.listFiles()?.forEach { f: File -> if (f.isFile) add(f.name, Uri.fromFile(f), loc) }
+            val listed = dir?.listFiles()
+            if (dir != null && listed == null)
+                errors += "$loc: tidak bisa dibaca (akses ditolak / scoped storage)"
+            listed?.forEach { f: File -> if (f.isFile) add(f.name, Uri.fromFile(f), loc) }
         } catch (e: Exception) { errors += "$loc: ${e.message}" }
     }
     return found.values.take(50) to errors

@@ -10,7 +10,17 @@ object PickerLogic {
     fun shouldRequestStoragePermission(sdkInt: Int, alreadyGranted: Boolean): Boolean =
         sdkInt <= 32 && !alreadyGranted
 
-    enum class Stage { PERMISSION, BUILT_IN_LIST, SYSTEM_PICKER, DONE }
+    /**
+     * All-files access (MANAGE_EXTERNAL_STORAGE) exists from API 30.
+     * Field proof (Realme Android 13, v0.1.2): scoped storage hides the
+     * backup sitting in Download from both MediaStore and the File API,
+     * so the built-in list came up empty. Without all-files access the
+     * scan cannot see other apps' files; ask for it before scanning.
+     */
+    fun shouldRequestAllFilesAccess(sdkInt: Int, isExternalStorageManager: Boolean): Boolean =
+        sdkInt >= 30 && !isExternalStorageManager
+
+    enum class Stage { PERMISSION, ALL_FILES_ACCESS, BUILT_IN_LIST, SYSTEM_PICKER, DONE }
 
     /**
      * Primary path is ALWAYS the built-in Download/Documents list.
@@ -21,6 +31,7 @@ object PickerLogic {
 
     fun nextStage(stage: Stage): Stage = when (stage) {
         Stage.PERMISSION -> Stage.BUILT_IN_LIST
+        Stage.ALL_FILES_ACCESS -> Stage.BUILT_IN_LIST
         Stage.BUILT_IN_LIST -> Stage.DONE
         Stage.SYSTEM_PICKER -> Stage.BUILT_IN_LIST
         Stage.DONE -> Stage.DONE

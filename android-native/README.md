@@ -5,7 +5,7 @@ dari awal pada 2026-12-15 setelah versi Tauri gagal membuka pemilih file di
 Realme 8 Pro (tidak ada activity `ACTION_OPEN_DOCUMENT`).
 
 - Package `id.redy.museswitcher.nativeapp` — bisa terpasang berdampingan
-  dengan aplikasi lama. Versi 0.1.2, minSdk 26, target/compile SDK 34.
+  dengan aplikasi lama. Versi 0.1.3, minSdk 26, target/compile SDK 35.
 - UI Bahasa Indonesia, tema gelap, navigasi bawah Akun/Grup/Pengaturan.
 
 ## Impor backup Windows
@@ -14,12 +14,16 @@ Format persis aplikasi Windows: envelope `muse-switcher-backup-v1`,
 PBKDF2-HMAC-SHA256 (150.000 iterasi) -> AES-256-GCM. Nilai cookie tidak
 pernah ditampilkan/dicatat; hanya keberadaannya yang dihitung.
 
-Urutan pemilih file (berlapis, karena Realme tidak punya pemilih dokumen):
-1. Minta izin penyimpanan (`READ_EXTERNAL_STORAGE`, maks SDK 32).
-2. `ACTION_OPEN_DOCUMENT`.
-3. `ACTION_GET_CONTENT` dengan chooser.
-4. Daftar bawaan file `.musebackup`/`.json` dari folder Download/Documents
-   (MediaStore + File API).
+Urutan pemilih file (Realme tidak punya pemilih dokumen, dan Android 13
+scoped storage menyembunyikan file backup di Download dari pemindaian):
+1. Android 11+ (API 30+): kalau akses semua file belum aktif, buka
+   Pengaturan `MANAGE_EXTERNAL_STORAGE` untuk aplikasi ini; kembali dari
+   Pengaturan, folder Download/Documents dipindai ulang otomatis.
+   Android lama: minta izin penyimpanan (`READ_EXTERNAL_STORAGE`, maks SDK 32).
+2. Daftar bawaan file `.musebackup`/`.json` dari folder Download/Documents
+   (File API + MediaStore) — jalur utama.
+3. Pemilih file sistem (`ACTION_OPEN_DOCUMENT`/`ACTION_GET_CONTENT`) hanya
+   tombol sekunder di dalam daftar.
 
 ## Isolasi sesi per akun
 
