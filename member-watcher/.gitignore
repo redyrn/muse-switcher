@@ -1,0 +1,8 @@
+# Rahasia lokal VM anggota — jangan pernah di-commit.
+watcher_ws.json
+proxy.env
+# State runtime penjaga.
+data/
+watcher.pid
+watcher.out
+__pycache__/

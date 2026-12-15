@@ -1,0 +1,10 @@
+{
+    "expiry_secs": 45,
+    "group_name": "Tim Koding Muse",
+    "heartbeat_secs": 15,
+    "member_id": "nama-anggota-vm",
+    "member_name": "NamaAnggota",
+    "relay_url": "wss://grup.redy.web.id",
+    "room_id": "SALIN-KODE-PASANGAN-DARI-PANEL-GRUP-ONLINE",
+    "transport": "https"
+}

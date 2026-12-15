@@ -1,0 +1,21 @@
+# Template unit systemd penjaga anggota Grup Online.
+# install.sh menulis versi finalnya (path + nama anggota terisi) ke
+# /etc/systemd/system/ atau ~/.config/systemd/user/. File ini hanya
+# referensi; ganti /PATH/KE/member-watcher dan NamaAnggota bila
+# memasang manual.
+[Unit]
+Description=Grup Online - penjaga anggota NamaAnggota tersambung ke relay
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/PATH/KE/member-watcher
+EnvironmentFile=-/PATH/KE/member-watcher/proxy.env
+ExecStart=/usr/bin/python3 /PATH/KE/member-watcher/watcher_ws.py --config /PATH/KE/member-watcher/watcher_ws.json
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=5
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target
