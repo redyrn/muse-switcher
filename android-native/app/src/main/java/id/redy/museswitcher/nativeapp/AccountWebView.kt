@@ -7,6 +7,11 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.graphics.Color
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 
 /**
  * Per-account session isolation: each account slot runs in its OWN process
@@ -35,14 +40,54 @@ abstract class AccountWebViewActivity(private val slot: Int) : Activity() {
         wv.webViewClient = WebViewClient()
         wv.webChromeClient = WebChromeClient()
         webView = wv
-        setContentView(wv)
+        // Slim native top bar so the Muse page is never fullscreen with
+        // no way back (field report 2026-12-15). Plain Views on purpose:
+        // slot activities stay lightweight, isolation unchanged.
+        val label = AccountBarLogic.label(
+            intent.getStringExtra("accountLabel"), slot)
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.rgb(28, 28, 30))
+            setPadding(8, 8, 8, 8)
+        }
+        bar.addView(Button(this).apply {
+            text = "\u2190 Akun"
+            contentDescription = "Kembali ke daftar akun"
+            setOnClickListener { finish() }
+        })
+        bar.addView(TextView(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(16, 0, 16, 0)
+        })
+        bar.addView(Button(this).apply {
+            text = "\u21bb"
+            contentDescription = "Muat ulang halaman"
+            setOnClickListener { wv.reload() }
+        })
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(bar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(wv, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(root)
         if (savedInstanceState == null) wv.loadUrl("https://muse.ai")
     }
     override fun onPause() { super.onPause(); CookieManager.getInstance().flush() }
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         val wv = webView
-        if (wv != null && wv.canGoBack()) wv.goBack() else super.onBackPressed()
+        when (AccountBarLogic.backAction(wv?.canGoBack() == true)) {
+            AccountBarLogic.BackAction.WEB_HISTORY -> wv?.goBack()
+            AccountBarLogic.BackAction.RETURN_TO_LIST -> super.onBackPressed()
+        }
     }
 }
 class Account1Activity : AccountWebViewActivity(1)
@@ -58,3 +103,12 @@ val ACCOUNT_ACTIVITIES = listOf(
     Account1Activity::class.java, Account2Activity::class.java, Account3Activity::class.java,
     Account4Activity::class.java, Account5Activity::class.java, Account6Activity::class.java,
     Account7Activity::class.java, Account8Activity::class.java)
+
+/** Pure, unit-testable decisions for the account top bar. */
+object AccountBarLogic {
+    enum class BackAction { WEB_HISTORY, RETURN_TO_LIST }
+    fun backAction(canGoBack: Boolean): BackAction =
+        if (canGoBack) BackAction.WEB_HISTORY else BackAction.RETURN_TO_LIST
+    fun label(accountLabel: String?, slot: Int): String =
+        accountLabel?.trim()?.takeIf { it.isNotEmpty() } ?: "Akun $slot"
+}

@@ -271,7 +271,7 @@ fun App() {
             when (tab) {
                 0 -> {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF3A2A1C))) {
-                        Text("Native v0.1.3 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
+                        Text("Native v0.1.4 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
                             Modifier.padding(14.dp), color = Color(0xFFF0C9A8))
                     }
                     Spacer(Modifier.height(16.dp))
@@ -283,7 +283,8 @@ fun App() {
                             Card(Modifier.fillMaxWidth().clickable {
                                 val slot = index % ACCOUNT_ACTIVITIES.size
                                 ctx.startActivity(Intent(ctx, ACCOUNT_ACTIVITIES[slot])
-                                    .putExtra("accountId", account.id))
+                                    .putExtra("accountId", account.id)
+                                    .putExtra("accountLabel", account.email ?: account.alias))
                             }, colors = CardDefaults.cardColors(containerColor = Surface)) {
                                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Box(Modifier.size(44.dp).clip(CircleShape).background(Accent),
@@ -334,7 +335,7 @@ fun App() {
                     }
                     Spacer(Modifier.height(24.dp))
                     Text("Tentang", fontWeight = FontWeight.Bold)
-                    Text("Muse Switcher Android Native v0.1.3 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
+                    Text("Muse Switcher Android Native v0.1.4 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
                     Spacer(Modifier.height(16.dp))
                     OutlinedButton(onClick = {
                         scope.launch { withContext(Dispatchers.IO) { StateStore.clear(ctx) }
