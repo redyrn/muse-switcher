@@ -93,16 +93,16 @@ jobs:
             --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
             --key-pass "pass:$ANDROID_KEY_PASSWORD" \
-            --out /tmp/Muse-Switcher-Android-Native-0.1.5-release.apk /tmp/app-release-aligned.apk
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs /tmp/Muse-Switcher-Android-Native-0.1.5-release.apk
+            --out /tmp/Muse-Switcher-Android-Native-0.1.6-release.apk /tmp/app-release-aligned.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs /tmp/Muse-Switcher-Android-Native-0.1.6-release.apk
       - name: Package APK (size gate)
         run: |
           mkdir -p dist-android-native
-          cp /tmp/Muse-Switcher-Android-Native-0.1.5-release.apk dist-android-native/
+          cp /tmp/Muse-Switcher-Android-Native-0.1.6-release.apk dist-android-native/
           cd dist-android-native
-          sha256sum *.apk > Muse-Switcher-Android-Native-0.1.5-release.apk.sha256
+          sha256sum *.apk > Muse-Switcher-Android-Native-0.1.6-release.apk.sha256
           ls -lh
-          SIZE=$(stat -c%s Muse-Switcher-Android-Native-0.1.5-release.apk)
+          SIZE=$(stat -c%s Muse-Switcher-Android-Native-0.1.6-release.apk)
           echo "APK size: $SIZE bytes"
           if [ "$SIZE" -gt 20971520 ]; then
             echo "::error::APK exceeds 20 MB size gate"
@@ -119,6 +119,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ inputs.release_tag }}" \
-            dist-android-native/Muse-Switcher-Android-Native-0.1.5-release.apk \
-            dist-android-native/Muse-Switcher-Android-Native-0.1.5-release.apk.sha256 \
+            dist-android-native/Muse-Switcher-Android-Native-0.1.6-release.apk \
+            dist-android-native/Muse-Switcher-Android-Native-0.1.6-release.apk.sha256 \
             --clobber || echo "Release upload skipped (release may not exist)"
