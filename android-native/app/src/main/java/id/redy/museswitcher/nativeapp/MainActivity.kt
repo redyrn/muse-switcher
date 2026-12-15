@@ -250,6 +250,49 @@ fun App() {
         }
     }
 
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateStatus by remember { mutableStateOf("") }
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    fun checkUpdate() {
+        updateBusy = true; updateStatus = "Memeriksa update ke GitHub…"
+        scope.launch {
+            try {
+                val info = withContext(Dispatchers.IO) { Updater.checkLatest() }
+                val current = Updater.currentVersion(ctx)
+                when {
+                    info == null -> { availableUpdate = null; updateStatus = "Belum ada rilis Android di repo." }
+                    UpdateLogic.isNewer(info.version, current) -> {
+                        availableUpdate = info
+                        updateStatus = "Update tersedia: v${info.version} (${UpdateLogic.formatSize(info.sizeBytes)})."
+                    }
+                    else -> { availableUpdate = null; updateStatus = "Sudah versi terbaru (v$current)." }
+                }
+            } catch (e: Exception) { updateStatus = e.message ?: "Gagal memeriksa update." }
+            updateBusy = false
+        }
+    }
+    fun downloadAndInstall(info: UpdateInfo) {
+        if (!Updater.canInstall(ctx)) {
+            toast("Izinkan \u201CInstall aplikasi tidak dikenal\u201D untuk Muse Switcher, lalu ketuk Update lagi.")
+            try { ctx.startActivity(Updater.unknownAppsSettingsIntent(ctx)) }
+            catch (e: Exception) { toast("Pengaturan izin install gagal dibuka: ${e.message}") }
+            return
+        }
+        updateBusy = true; updateStatus = "Mengunduh v${info.version}…"
+        scope.launch {
+            try {
+                val apk = withContext(Dispatchers.IO) {
+                    Updater.download(ctx, info) { pct ->
+                        scope.launch { updateStatus = if (pct >= 0) "Mengunduh v${info.version}… $pct%" else "Mengunduh v${info.version}…" }
+                    }
+                }
+                updateStatus = "Unduhan selesai. Membuka pemasang…"
+                ctx.startActivity(Updater.installIntent(ctx, apk))
+            } catch (e: Exception) { updateStatus = e.message ?: "Update gagal." }
+            updateBusy = false
+        }
+    }
+
     Scaffold(
         containerColor = Bg,
         bottomBar = {
@@ -271,7 +314,7 @@ fun App() {
             when (tab) {
                 0 -> {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF3A2A1C))) {
-                        Text("Native v0.1.6 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
+                        Text("Native v0.1.7 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
                             Modifier.padding(14.dp), color = Color(0xFFF0C9A8))
                     }
                     Spacer(Modifier.height(16.dp))
@@ -334,8 +377,25 @@ fun App() {
                         Text(if (importing) "Mengimpor…" else "Impor sekarang")
                     }
                     Spacer(Modifier.height(24.dp))
+                    Text("Update aplikasi", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Versi saat ini: v${Updater.currentVersion(ctx)}", color = Muted)
+                    if (updateStatus.isNotBlank()) Text(updateStatus, color = Muted)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(onClick = { checkUpdate() }, enabled = !updateBusy, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (updateBusy) "Memeriksa…" else "Cek Update")
+                    }
+                    availableUpdate?.let { info ->
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = { downloadAndInstall(info) }, enabled = !updateBusy, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (updateBusy) updateStatus.ifBlank { "Mengunduh…" }
+                                 else "Update ke v${info.version} (${UpdateLogic.formatSize(info.sizeBytes)})")
+                        }
+                        Text("Update ditimpa langsung, data dan sesi login tidak terhapus.", color = Muted)
+                    }
+                    Spacer(Modifier.height(24.dp))
                     Text("Tentang", fontWeight = FontWeight.Bold)
-                    Text("Muse Switcher Android Native v0.1.6 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
+                    Text("Muse Switcher Android Native v0.1.7 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
                     Spacer(Modifier.height(16.dp))
                     OutlinedButton(onClick = {
                         scope.launch { withContext(Dispatchers.IO) { StateStore.clear(ctx) }

@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- In-app update: install downloaded APK over this app (stable signing). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- Android 11+/13 scoped storage hides Download backup files from the
          built-in scan; all-files access is requested in Settings on tap. -->
@@ -24,5 +26,10 @@
         <activity android:name=".Account6Activity" android:exported="false" android:process=":account6" android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".Account7Activity" android:exported="false" android:process=":account7" android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".Account8Activity" android:exported="false" android:process=":account8" android:configChanges="orientation|screenSize|keyboardHidden" />
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>
