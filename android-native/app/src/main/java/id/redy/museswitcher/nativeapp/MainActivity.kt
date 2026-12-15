@@ -38,6 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,48 +103,113 @@ fun App() {
         return uri.lastPathSegment ?: "file backup"
     }
 
-    // Fallback chain (Realme 8 Pro proven: no OPEN_DOCUMENT activity):
-    // 1) ACTION_OPEN_DOCUMENT  2) ACTION_GET_CONTENT chooser  3) built-in Download/Documents list
-    val getContentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        val uri = r.data?.data
-        if (r.resultCode == Activity.RESULT_OK && uri != null) readUri(uri, displayName(uri))
-        else if (r.resultCode != Activity.RESULT_CANCELED) toast("Tidak ada file dipilih.")
-    }
+    // Fallback chain (Realme 8 Pro proven: no OPEN_DOCUMENT activity, and a
+    // launch that silently never returns). Every stage is guarded:
+    // pre-check handler, catch any exception, and a watchdog that falls
+    // through to the next stage if no callback arrives while we are resumed.
+    var picking by remember { mutableStateOf(false) }
+    var pickStage by remember { mutableStateOf(PickerLogic.Stage.DONE) }
+    val lifecycleOwner = ctx as? ComponentActivity
+
+    fun finishPicking() { picking = false; pickStage = PickerLogic.Stage.DONE }
+
     fun builtInList() {
+        finishPicking()
+        toast("Menampilkan daftar file backup dari folder Download…")
         scope.launch {
             val files = withContext(Dispatchers.IO) { scanBackupFiles(ctx) }
             if (files.isEmpty()) toast("Tidak ada file .musebackup/.json di folder Download atau Documents. Pindahkan file backup ke folder Download dulu.")
             else foundFiles = files
         }
     }
-    fun launchGetContent() {
-        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-            type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
+    // Forward declarations via lateinit-style holders so stages can chain.
+    lateinit var launchStage: (PickerLogic.Stage) -> Unit
+    fun watchdog(stage: PickerLogic.Stage) {
+        scope.launch {
+            var resumedMs = 0L
+            while (picking && pickStage == stage) {
+                delay(250)
+                // If a system picker/permission dialog is actually open, this
+                // activity is paused: do not time out underneath it.
+                if ((lifecycleOwner?.lifecycle?.currentState ?: Lifecycle.State.RESUMED).isAtLeast(Lifecycle.State.RESUMED)) {
+                    resumedMs += 250
+                    if (resumedMs >= PickerLogic.WATCHDOG_TIMEOUT_MS) {
+                        toast("Pemilih file tidak merespons, mencoba cara lain…")
+                        launchStage(PickerLogic.nextStage(stage))
+                        break
+                    }
+                } else resumedMs = 0
+            }
         }
-        try { getContentLauncher.launch(Intent.createChooser(intent, "Pilih file backup")) }
-        catch (e: ActivityNotFoundException) { builtInList() }
+    }
+    fun hasHandler(intent: Intent): Boolean = try {
+        ctx.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY) != null
+    } catch (e: Exception) { false }
+
+    val getContentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val uri = r.data?.data
+        finishPicking()
+        if (r.resultCode == Activity.RESULT_OK && uri != null) readUri(uri, displayName(uri))
+        else toast("Tidak ada file dipilih.")
     }
     val openDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val uri = r.data?.data
+        finishPicking()
         if (r.resultCode == Activity.RESULT_OK && uri != null) readUri(uri, displayName(uri))
-    }
-    fun launchOpenDocument() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
-        }
-        try { openDocLauncher.launch(intent) }
-        catch (e: ActivityNotFoundException) { launchGetContent() }
+        else toast("Tidak ada file dipilih.")
     }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) toast("Izin penyimpanan ditolak, pemilih file tetap dibuka.")
-        launchOpenDocument()
+        launchStage(PickerLogic.Stage.OPEN_DOCUMENT)
+    }
+    launchStage = { stage ->
+        pickStage = stage
+        when (stage) {
+            PickerLogic.Stage.PERMISSION -> {
+                toast("Meminta izin penyimpanan…")
+                try {
+                    permissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    watchdog(stage)
+                } catch (e: Exception) { launchStage(PickerLogic.nextStage(stage)) }
+            }
+            PickerLogic.Stage.OPEN_DOCUMENT -> {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
+                }
+                if (!hasHandler(intent)) launchStage(PickerLogic.nextStage(stage))
+                else {
+                    toast("Membuka pemilih file…")
+                    try { openDocLauncher.launch(intent); watchdog(stage) }
+                    catch (e: Exception) { launchStage(PickerLogic.nextStage(stage)) }
+                }
+            }
+            PickerLogic.Stage.GET_CONTENT -> {
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
+                }
+                if (!hasHandler(intent)) launchStage(PickerLogic.nextStage(stage))
+                else {
+                    toast("Membuka pemilih file cara lain…")
+                    try {
+                        getContentLauncher.launch(Intent.createChooser(intent, "Pilih file backup"))
+                        watchdog(stage)
+                    } catch (e: Exception) { launchStage(PickerLogic.nextStage(stage)) }
+                }
+            }
+            PickerLogic.Stage.BUILT_IN_LIST -> builtInList()
+            PickerLogic.Stage.DONE -> finishPicking()
+        }
     }
     fun pickFile() {
-        toast("Meminta izin penyimpanan…")
-        if (Build.VERSION.SDK_INT <= 32 &&
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            permissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
-        } else launchOpenDocument()
+        if (picking) { toast("Pemilih file sedang dibuka…"); return }
+        picking = true
+        val granted = ContextCompat.checkSelfPermission(
+            ctx, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        // Android 13+: READ_EXTERNAL_STORAGE no longer exists (maxSdk 32);
+        // requesting it can hang forever with no dialog and no callback.
+        if (PickerLogic.shouldRequestStoragePermission(Build.VERSION.SDK_INT, granted))
+            launchStage(PickerLogic.Stage.PERMISSION)
+        else launchStage(PickerLogic.Stage.OPEN_DOCUMENT)
     }
 
     fun runImport() {
@@ -182,7 +249,7 @@ fun App() {
             when (tab) {
                 0 -> {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF3A2A1C))) {
-                        Text("Native v0.1.0 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
+                        Text("Native v0.1.1 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
                             Modifier.padding(14.dp), color = Color(0xFFF0C9A8))
                     }
                     Spacer(Modifier.height(16.dp))
@@ -245,7 +312,7 @@ fun App() {
                     }
                     Spacer(Modifier.height(24.dp))
                     Text("Tentang", fontWeight = FontWeight.Bold)
-                    Text("Muse Switcher Android Native v0.1.0 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
+                    Text("Muse Switcher Android Native v0.1.1 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
                     Spacer(Modifier.height(16.dp))
                     OutlinedButton(onClick = {
                         scope.launch { withContext(Dispatchers.IO) { StateStore.clear(ctx) }
