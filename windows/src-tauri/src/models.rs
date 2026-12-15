@@ -431,6 +431,55 @@ impl RelayState {
   }
 }
 
+/// Group Online ("Grup Online", Windows): separate feature from Auto
+/// Connected. While the app is open and this is enabled, the renderer
+/// announces "the group is online" through a presence relay and member
+/// VM watchers answer READY_ACK. Disabled by default; the native layer
+/// only persists these settings, the presence client lives in the
+/// renderer. `room_id` is the unguessable pairing code (shared secret).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupOnlineSettings {
+  #[serde(default)]
+  pub enabled: bool,
+  #[serde(default)]
+  pub relay_url: String,
+  #[serde(default)]
+  pub room_id: String,
+  #[serde(default)]
+  pub group_name: String,
+}
+
+impl Default for GroupOnlineSettings {
+  fn default() -> Self {
+    Self {
+      enabled: false,
+      relay_url: "wss://grup.redy.web.id".into(),
+      room_id: String::new(),
+      group_name: String::new(),
+    }
+  }
+}
+
+impl GroupOnlineSettings {
+  /// Clamp persisted / user-supplied values to safe shapes. The renderer
+  /// owns URL normalization; here we only bound lengths and drop a
+  /// malformed pairing code so a bad value can never join a room.
+  pub fn normalized(mut self) -> Self {
+    self.relay_url = self.relay_url.trim().chars().take(300).collect();
+    self.group_name = self.group_name.trim().chars().take(80).collect();
+    let room_ok = (32..=64).contains(&self.room_id.len())
+      && self
+        .room_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !room_ok {
+      self.room_id = String::new();
+    }
+    self
+  }
+}
+
 /// Auto Connected (Windows): keep selected group accounts ready while the app is open.
 /// Disabled by default so existing installs see no behavior change until the user opts in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -590,6 +639,8 @@ pub struct AppSettings {
   pub relay: RelayConfig,
   #[serde(default)]
   pub auto_connected: AutoConnectedSettings,
+  #[serde(default)]
+  pub group_online: GroupOnlineSettings,
 }
 
 fn default_system() -> String {
@@ -626,6 +677,7 @@ impl Default for AppSettings {
       auto_check_updates: true,
       relay: RelayConfig::default(),
       auto_connected: AutoConnectedSettings::default(),
+      group_online: GroupOnlineSettings::default(),
     }
   }
 }

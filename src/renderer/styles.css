@@ -2308,6 +2308,29 @@ code {
   animation: warnPulse 1.4s ease-in-out infinite;
 }
 .top-icon-btn.has-ac-dot-error::after { background: var(--danger); }
+.top-icon-btn.has-go-dot-ready,
+.top-icon-btn.has-go-dot-waiting,
+.top-icon-btn.has-go-dot-partial {
+  position: relative;
+}
+.top-icon-btn.has-go-dot-ready::after,
+.top-icon-btn.has-go-dot-waiting::after,
+.top-icon-btn.has-go-dot-partial::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  box-shadow: 0 0 0 2px var(--panel-bg);
+}
+.top-icon-btn.has-go-dot-ready::after { background: var(--online); }
+.top-icon-btn.has-go-dot-waiting::after {
+  background: var(--warn);
+  animation: warnPulse 1.4s ease-in-out infinite;
+}
+.top-icon-btn.has-go-dot-partial::after { background: var(--warn); }
 
 .relay-qr-wrap {
   display: flex;

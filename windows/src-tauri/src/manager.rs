@@ -2999,6 +2999,24 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
               st.store.accounts.iter().map(|a| a.id.clone()).collect();
             st.store.settings.auto_connected = next.normalized(&known_ids);
           }
+          // Group Online settings passthrough (separate feature; the
+          // presence client itself lives in the renderer).
+          if let Some(go) = arg0.get("groupOnline") {
+            let mut next = st.store.settings.group_online.clone();
+            if let Some(enabled) = go.get("enabled").and_then(|v| v.as_bool()) {
+              next.enabled = enabled;
+            }
+            if let Some(url) = go.get("relayUrl").and_then(|v| v.as_str()) {
+              next.relay_url = url.into();
+            }
+            if let Some(room) = go.get("roomId").and_then(|v| v.as_str()) {
+              next.room_id = room.into();
+            }
+            if let Some(name) = go.get("groupName").and_then(|v| v.as_str()) {
+              next.group_name = name.into();
+            }
+            st.store.settings.group_online = next.normalized();
+          }
           // Guard selection takes effect immediately: newly guarded views
           // wake-show offscreen, unguarded ones return to hidden.
           Self::apply_layout_locked(app, &mut st);

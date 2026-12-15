@@ -57,6 +57,37 @@ export const EN_TO_ID_PHRASES: Record<string, string> = {
   "Auto Connected on · Guarded accounts ready": "Auto Connected aktif · Akun yang dijaga siap",
   "Auto Connected · An account needs sign-in or has an error": "Auto Connected · Ada akun yang perlu masuk atau mengalami error",
   "Auto Connected · Waking guarded accounts": "Auto Connected · Membangunkan akun yang dijaga",
+  "Connecting to the relay…": "Menghubungkan ke relay…",
+  "Group Online": "Grup Online",
+  "Group Online is off · Click to view": "Grup Online mati · Klik untuk melihat",
+  "Group Online on · Members ready": "Grup Online aktif · Anggota siap",
+  "Group Online · Waiting for members": "Grup Online · Menunggu anggota",
+  "Group name": "Nama grup",
+  "Group online presence": "Kehadiran grup online",
+  "Invalid relay URL. Use e.g. wss://grup.redy.web.id":
+    "URL relay tidak valid. Pakai misalnya wss://grup.redy.web.id",
+  "Members": "Anggota",
+  "New pairing code created. Update every member VM watcher, the old code no longer works.":
+    "Kode pasangan baru dibuat. Perbarui penjaga di semua VM anggota, kode lama tidak berlaku lagi.",
+  "No members have reported yet. Start the watcher in a member VM with this pairing code.":
+    "Belum ada anggota yang melapor. Jalankan penjaga di VM anggota dengan kode pasangan ini.",
+  "No signal": "Tidak ada sinyal",
+  "Off — the group is offline and members are unaware.":
+    "Mati — grup offline dan anggota tidak mengetahuinya.",
+  "Online — waiting for members to report ready.":
+    "Online — menunggu anggota melapor siap.",
+  "Pairing code": "Kode pasangan",
+  "Pairing code copied": "Kode pasangan tersalin",
+  "Presence relay URL": "URL relay kehadiran",
+  "Put this code in each member VM watcher config. Anyone with the code can join the room, so keep it private.":
+    "Pasang kode ini di konfigurasi penjaga tiap VM anggota. Siapa pun yang punya kode ini bisa masuk ruangan, jadi jaga kerahasiaannya.",
+  "Relay URL or pairing code is missing, so the group cannot go online yet.":
+    "URL relay atau kode pasangan belum ada, jadi grup belum bisa online.",
+  "Rotate code": "Ganti kode",
+  "While the app is open and this is on, the group is announced online through the relay and member VMs report ready. Off means the group and its members are offline and unaware.":
+    "Selama aplikasi terbuka dan ini menyala, grup diumumkan online lewat relay dan VM anggota melapor siap. Kalau mati, grup dan anggotanya offline dan tidak mengetahuinya.",
+  "e.g. Tim Coding Muse": "mis. Tim Coding Muse",
+  "last seen just now": "terakhir terlihat baru saja",
   "Auto-Approve Tool Permissions (Active & Warm Accounts)": "Setujui Otomatis Izin Tool (Akun Aktif & Hangat)",
   "Auto-updating…": "Memperbarui otomatis…",
   "Automatically click one-time allow buttons while blocking destructive, sign-out, payment, and password actions.": "Klik otomatis tombol izin sekali pakai, sambil memblokir tindakan berbahaya seperti menghapus, keluar akun, pembayaran, dan ganti kata sandi.",
@@ -865,6 +896,9 @@ export const EN_TO_ID_REGEX_RULES: Array<[RegExp, string]> = [
   [/^(\d+)s$/, "$1 dtk"],
   [/^(\d+) min$/, "$1 menit"],
   [/^Staggered checks every (\d+)s · (\d+)\/(\d+) ready$/, "Pemeriksaan bergiliran setiap $1 dtk · $2/$3 siap"],
+  [/^Online — (\d+) member\(s\) ready$/, "Online — $1 anggota siap"],
+  [/^last seen (\d+)s ago$/, "terakhir terlihat $1 dtk lalu"],
+  [/^last seen (\d+)m ago$/, "terakhir terlihat $1 menit lalu"],
   [/^Inserted '(.+)'$/, "'$1' dimasukkan"],
   [/^Imported (\d+) capabilities from (.+)$/, "$1 kemampuan diimpor dari $2"],
   [/^Imported (\d+) shared capabilities$/, "$1 kemampuan bersama diimpor"],

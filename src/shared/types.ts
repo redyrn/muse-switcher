@@ -1,3 +1,7 @@
+import type { GroupOnlineSettings } from "./group-online";
+
+export type { GroupOnlineSettings };
+
 export type MemberKind = "muse" | "api" | "cli";
 export type AuthState = "unknown" | "authenticated" | "logged_out";
 export type ThemeMode = "system" | "light" | "dark";
@@ -320,6 +324,7 @@ export interface AppSettings {
   autoCheckUpdates?: boolean;
   relay?: RelayConfig;
   autoConnected?: AutoConnectedSettings;
+  groupOnline?: GroupOnlineSettings;
 }
 
 export type UpdateStatusKind =
