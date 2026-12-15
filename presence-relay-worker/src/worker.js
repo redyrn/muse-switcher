@@ -12,23 +12,42 @@
  * A crashed host (no GROUP_OFFLINE, heartbeat stops) is expired
  * server-side by a Durable Object alarm after HOST_EXPIRY_MS, so the
  * group never sticks in a fake "online" state.
+ *
+ * Member VMs behind proxies that stall WebSocket upgrades use the
+ * HTTPS fallback instead: POST /presence/member to report presence
+ * (answered with the host state) and GET /presence/host to poll it.
+ * HTTPS members merge into the same presence snapshots and expire
+ * after the same 45s freshness window.
  */
 
 import {
   HOST_EXPIRY_MS,
+  MAX_FRAME_BYTES,
+  buildHostPresence,
   buildPresence,
   hostExpiryAction,
+  httpMemberMessage,
   isHostOnline,
   isValidRole,
   isValidRoom,
+  mergeMemberInfos,
   parseClientMessage,
+  parseHttpMemberPresence,
+  pruneHttpMembers,
 } from "./presence-logic.js";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
 };
+
+function jsonResponse(obj, status = 200) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { "Content-Type": "application/json", ...CORS_HEADERS },
+  });
+}
 
 export default {
   async fetch(request, env) {
@@ -41,6 +60,44 @@ export default {
         JSON.stringify({ ok: true, service: "muse-switcher-presence", version: 1 }),
         { status: 200, headers: { "Content-Type": "application/json", ...CORS_HEADERS } }
       );
+    }
+    // HTTPS presence fallback for member VMs whose egress proxy stalls
+    // WebSocket upgrades: they POST presence and poll host state over
+    // plain HTTPS instead of holding a socket. Same room secret, same
+    // message shapes toward the host.
+    if (url.pathname === "/presence/member" && request.method === "POST") {
+      const raw = await request.text();
+      if (raw.length > MAX_FRAME_BYTES) {
+        return jsonResponse({ ok: false, error: "body too large" }, 413);
+      }
+      let body = null;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        return jsonResponse({ ok: false, error: "invalid json" }, 400);
+      }
+      const presence = parseHttpMemberPresence(body);
+      if (!presence) {
+        return jsonResponse({ ok: false, error: "invalid presence" }, 400);
+      }
+      const id = env.PRESENCE_ROOM.idFromName(presence.room);
+      const stub = env.PRESENCE_ROOM.get(id);
+      return stub.fetch(
+        new Request(request.url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(presence),
+        })
+      );
+    }
+    if (url.pathname === "/presence/host" && request.method === "GET") {
+      const room = (url.searchParams.get("room") || "").trim();
+      if (!isValidRoom(room)) {
+        return jsonResponse({ ok: false, error: "invalid room id" }, 400);
+      }
+      const id = env.PRESENCE_ROOM.idFromName(room);
+      const stub = env.PRESENCE_ROOM.get(id);
+      return stub.fetch(request);
     }
     if (url.pathname === "/ws") {
       const room = (url.searchParams.get("room") || "").trim();
@@ -79,7 +136,7 @@ export class PresenceRoom {
     else await this.state.storage.delete("host");
   }
 
-  memberInfos() {
+  wsMemberInfos() {
     const infos = [];
     for (const ws of this.state.getWebSockets("member")) {
       const att = ws.deserializeAttachment() || {};
@@ -95,8 +152,78 @@ export class PresenceRoom {
     return infos;
   }
 
+  async httpMembers() {
+    return (await this.state.storage.get("httpMembers")) || {};
+  }
+
+  /** WS + HTTPS members merged, deduplicated, HTTPS entries expired. */
+  async memberInfos(nowMs = Date.now()) {
+    return mergeMemberInfos(
+      this.wsMemberInfos(),
+      await this.httpMembers(),
+      nowMs
+    );
+  }
+
   async presencePayload() {
-    return buildPresence(await this.hostState(), this.memberInfos(), Date.now());
+    const now = Date.now();
+    return buildPresence(await this.hostState(), await this.memberInfos(now), now);
+  }
+
+  async hostPresence() {
+    const now = Date.now();
+    return buildHostPresence(
+      await this.hostState(),
+      await this.memberInfos(now),
+      now
+    );
+  }
+
+  /**
+   * HTTPS member presence (POST /presence/member, already validated
+   * and sanitized by the outer worker). Stored with lastSeen so the
+   * member shows in presence snapshots, forwarded to host sockets in
+   * the same shape a WebSocket member would send, and answered with
+   * the current host state so the polling watcher learns whether the
+   * group is online.
+   */
+  async handleHttpMember(request) {
+    let presence = null;
+    try {
+      presence = parseHttpMemberPresence(await request.json());
+    } catch {
+      presence = null;
+    }
+    if (!presence) return jsonResponse({ ok: false, error: "invalid presence" }, 400);
+    const now = Date.now();
+    const host = await this.hostState();
+    const online = isHostOnline(host, now);
+    const sessionId = online ? host.sessionId || "" : presence.sessionId || "";
+
+    const members = pruneHttpMembers(await this.httpMembers(), now);
+    if (presence.kind === "offline") {
+      delete members[presence.memberId];
+    } else {
+      members[presence.memberId] = {
+        memberId: presence.memberId,
+        memberName: presence.memberName,
+        sessionId,
+        lastSeenMs: now,
+      };
+    }
+    await this.state.storage.put("httpMembers", members);
+
+    const msg = httpMemberMessage(presence, sessionId, now);
+    for (const hostWs of this.state.getWebSockets("host")) {
+      this.safeSend(hostWs, msg);
+    }
+    const view = await this.hostPresence();
+    return jsonResponse({
+      ok: true,
+      hostOnline: view.hostOnline,
+      sessionId: view.sessionId,
+      groupName: view.groupName,
+    });
   }
 
   async broadcastPresence(except) {
@@ -109,6 +236,12 @@ export class PresenceRoom {
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === "/presence/member" && request.method === "POST") {
+      return this.handleHttpMember(request);
+    }
+    if (url.pathname === "/presence/host" && request.method === "GET") {
+      return jsonResponse({ ok: true, ...(await this.hostPresence()) });
+    }
     const role = url.searchParams.get("role") === "host" ? "host" : "member";
     const memberId = (url.searchParams.get("memberId") || "").trim().slice(0, 64);
     const memberName =

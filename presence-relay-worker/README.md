@@ -60,6 +60,24 @@ sendiri).
 Mengganti kode pasangan (tombol **Ganti kode**) membuat kode lama tidak
 berlaku: semua penjaga anggota harus diperbarui dengan kode baru.
 
+## Cadangan HTTPS untuk VM di balik proxy
+
+Sebagian VM anggota hanya punya akses keluar lewat proxy yang membuat
+koneksi WebSocket macet. Untuk itu relay juga menyediakan endpoint
+HTTPS biasa (kode pasangan yang sama, bentuk pesan yang sama ke host):
+
+- `POST /presence/member` dengan JSON
+  `{"room": "<kode pasangan>", "memberId": "juno-vm", "memberName": "Juno", "kind": "ready" | "heartbeat" | "offline"}`.
+  Jawabannya `{"hostOnline": true|false, "sessionId": "...", "groupName": "..."}`,
+  jadi penjaga tahu grup sedang online atau tidak dari jawaban ini.
+- `GET /presence/host?room=<kode pasangan>` menjawab keadaan host
+  plus daftar anggota yang masih segar.
+
+Anggota HTTPS muncul di panel sama seperti anggota WebSocket dan
+kedaluwarsa setelah ±45 detik tanpa laporan. Penjaga (`watcher_ws.py`)
+memakainya otomatis kalau WebSocket gagal tersambung
+(`"transport": "auto"`, bawaan; bisa dipaksa `"https"` atau `"ws"`).
+
 ## Tes lokal
 
 ```bash
