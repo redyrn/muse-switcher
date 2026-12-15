@@ -10,14 +10,19 @@ object PickerLogic {
     fun shouldRequestStoragePermission(sdkInt: Int, alreadyGranted: Boolean): Boolean =
         sdkInt <= 32 && !alreadyGranted
 
-    enum class Stage { PERMISSION, OPEN_DOCUMENT, GET_CONTENT, BUILT_IN_LIST, DONE }
+    enum class Stage { PERMISSION, BUILT_IN_LIST, SYSTEM_PICKER, DONE }
 
-    /** Next stage when the current one fails / has no handler / times out. */
+    /**
+     * Primary path is ALWAYS the built-in Download/Documents list.
+     * Field proof (Realme Android 13, v0.1.1): both system pickers hang
+     * with no callback, so they are only an optional secondary button.
+     */
+    fun primaryStage(): Stage = Stage.BUILT_IN_LIST
+
     fun nextStage(stage: Stage): Stage = when (stage) {
-        Stage.PERMISSION -> Stage.OPEN_DOCUMENT
-        Stage.OPEN_DOCUMENT -> Stage.GET_CONTENT
-        Stage.GET_CONTENT -> Stage.BUILT_IN_LIST
+        Stage.PERMISSION -> Stage.BUILT_IN_LIST
         Stage.BUILT_IN_LIST -> Stage.DONE
+        Stage.SYSTEM_PICKER -> Stage.BUILT_IN_LIST
         Stage.DONE -> Stage.DONE
     }
 

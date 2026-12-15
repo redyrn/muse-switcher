@@ -5,7 +5,7 @@ dari awal pada 2026-12-15 setelah versi Tauri gagal membuka pemilih file di
 Realme 8 Pro (tidak ada activity `ACTION_OPEN_DOCUMENT`).
 
 - Package `id.redy.museswitcher.nativeapp` — bisa terpasang berdampingan
-  dengan aplikasi lama. Versi 0.1.1, minSdk 26, target/compile SDK 34.
+  dengan aplikasi lama. Versi 0.1.2, minSdk 26, target/compile SDK 34.
 - UI Bahasa Indonesia, tema gelap, navigasi bawah Akun/Grup/Pengaturan.
 
 ## Impor backup Windows

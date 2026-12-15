@@ -2,7 +2,6 @@ package id.redy.museswitcher.nativeapp
 
 import android.Manifest
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -38,7 +37,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -103,115 +101,86 @@ fun App() {
         return uri.lastPathSegment ?: "file backup"
     }
 
-    // Fallback chain (Realme 8 Pro proven: no OPEN_DOCUMENT activity, and a
-    // launch that silently never returns). Every stage is guarded:
-    // pre-check handler, catch any exception, and a watchdog that falls
-    // through to the next stage if no callback arrives while we are resumed.
+    // Decisive fix (Realme Android 13 field proof, v0.1.2): BOTH system
+    // pickers (OPEN_DOCUMENT and GET_CONTENT chooser) hang with no callback
+    // on this phone, and the watchdog never reached the built-in list.
+    // So the built-in Download/Documents scan is now the PRIMARY path:
+    // tap -> scan -> modal immediately. The system picker survives only
+    // as an optional secondary button inside the modal.
     var picking by remember { mutableStateOf(false) }
-    var pickStage by remember { mutableStateOf(PickerLogic.Stage.DONE) }
-    val lifecycleOwner = ctx as? ComponentActivity
-
-    fun finishPicking() { picking = false; pickStage = PickerLogic.Stage.DONE }
+    fun finishPicking() { picking = false }
 
     fun builtInList() {
-        finishPicking()
         toast("Menampilkan daftar file backup dari folder Download…")
         scope.launch {
-            val files = withContext(Dispatchers.IO) { scanBackupFiles(ctx) }
-            if (files.isEmpty()) toast("Tidak ada file .musebackup/.json di folder Download atau Documents. Pindahkan file backup ke folder Download dulu.")
-            else foundFiles = files
-        }
-    }
-    // Forward declarations via lateinit-style holders so stages can chain.
-    lateinit var launchStage: (PickerLogic.Stage) -> Unit
-    fun watchdog(stage: PickerLogic.Stage) {
-        scope.launch {
-            var resumedMs = 0L
-            while (picking && pickStage == stage) {
-                delay(250)
-                // If a system picker/permission dialog is actually open, this
-                // activity is paused: do not time out underneath it.
-                if ((lifecycleOwner?.lifecycle?.currentState ?: Lifecycle.State.RESUMED).isAtLeast(Lifecycle.State.RESUMED)) {
-                    resumedMs += 250
-                    if (resumedMs >= PickerLogic.WATCHDOG_TIMEOUT_MS) {
-                        toast("Pemilih file tidak merespons, mencoba cara lain…")
-                        launchStage(PickerLogic.nextStage(stage))
-                        break
-                    }
-                } else resumedMs = 0
-            }
+            try {
+                val (files, errors) = withContext(Dispatchers.IO) { scanBackupFiles(ctx) }
+                foundFiles = files // modal shows even when empty, with guidance
+                if (files.isEmpty()) {
+                    toast("Tidak ada file .musebackup/.json ditemukan. Pindahkan file backup ke folder Download dulu, lalu coba lagi." +
+                        if (errors.isNotEmpty()) " Detail: " + errors.joinToString("; ") else "")
+                }
+            } catch (e: Exception) {
+                foundFiles = emptyList()
+                toast("Gagal memindai folder Download: ${e.message}")
+            } finally { finishPicking() }
         }
     }
     fun hasHandler(intent: Intent): Boolean = try {
         ctx.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY) != null
     } catch (e: Exception) { false }
 
-    val getContentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        val uri = r.data?.data
+    val systemPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         finishPicking()
+        val uri = r.data?.data
         if (r.resultCode == Activity.RESULT_OK && uri != null) readUri(uri, displayName(uri))
         else toast("Tidak ada file dipilih.")
     }
-    val openDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        val uri = r.data?.data
-        finishPicking()
-        if (r.resultCode == Activity.RESULT_OK && uri != null) readUri(uri, displayName(uri))
-        else toast("Tidak ada file dipilih.")
-    }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) toast("Izin penyimpanan ditolak, pemilih file tetap dibuka.")
-        launchStage(PickerLogic.Stage.OPEN_DOCUMENT)
-    }
-    launchStage = { stage ->
-        pickStage = stage
-        when (stage) {
-            PickerLogic.Stage.PERMISSION -> {
-                toast("Meminta izin penyimpanan…")
-                try {
-                    permissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
-                    watchdog(stage)
-                } catch (e: Exception) { launchStage(PickerLogic.nextStage(stage)) }
-            }
-            PickerLogic.Stage.OPEN_DOCUMENT -> {
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
-                }
-                if (!hasHandler(intent)) launchStage(PickerLogic.nextStage(stage))
-                else {
-                    toast("Membuka pemilih file…")
-                    try { openDocLauncher.launch(intent); watchdog(stage) }
-                    catch (e: Exception) { launchStage(PickerLogic.nextStage(stage)) }
-                }
-            }
-            PickerLogic.Stage.GET_CONTENT -> {
-                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                    type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
-                }
-                if (!hasHandler(intent)) launchStage(PickerLogic.nextStage(stage))
-                else {
-                    toast("Membuka pemilih file cara lain…")
-                    try {
-                        getContentLauncher.launch(Intent.createChooser(intent, "Pilih file backup"))
-                        watchdog(stage)
-                    } catch (e: Exception) { launchStage(PickerLogic.nextStage(stage)) }
-                }
-            }
-            PickerLogic.Stage.BUILT_IN_LIST -> builtInList()
-            PickerLogic.Stage.DONE -> finishPicking()
-        }
-    }
-    fun pickFile() {
+    // Optional secondary path only, from inside the built-in modal.
+    fun systemPicker() {
         if (picking) { toast("Pemilih file sedang dibuka…"); return }
         picking = true
-        val granted = ContextCompat.checkSelfPermission(
-            ctx, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        // Android 13+: READ_EXTERNAL_STORAGE no longer exists (maxSdk 32);
-        // requesting it can hang forever with no dialog and no callback.
-        if (PickerLogic.shouldRequestStoragePermission(Build.VERSION.SDK_INT, granted))
-            launchStage(PickerLogic.Stage.PERMISSION)
-        else launchStage(PickerLogic.Stage.OPEN_DOCUMENT)
+        val openDoc = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        val getContent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        try {
+            when {
+                hasHandler(openDoc) -> { toast("Membuka pemilih file sistem…"); systemPickerLauncher.launch(openDoc) }
+                hasHandler(getContent) -> { toast("Membuka pemilih file sistem…")
+                    systemPickerLauncher.launch(Intent.createChooser(getContent, "Pilih file backup")) }
+                else -> { finishPicking(); toast("Pemilih file sistem tidak tersedia di HP ini. Pakai daftar dari folder Download."); return }
+            }
+        } catch (e: Exception) {
+            finishPicking(); toast("Pemilih file sistem gagal dibuka: ${e.message}"); return
+        }
+        // Anti-stuck: if the system picker hangs with no callback (proven
+        // on Realme), reset the flag so the built-in list stays usable.
+        scope.launch {
+            delay(PickerLogic.WATCHDOG_TIMEOUT_MS)
+            if (picking) { finishPicking(); toast("Pemilih file sistem tidak merespons. Pakai daftar dari folder Download.") }
+        }
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) toast("Izin penyimpanan ditolak, daftar file tetap ditampilkan.")
+        builtInList()
     }
 
+    fun pickFile() {
+        if (picking) { finishPicking() } // never stay stuck: tap resets
+        picking = true
+        // Android <=32: storage permission helps the direct File scan.
+        // Android 13+: permission no longer exists; scan immediately.
+        val granted = ContextCompat.checkSelfPermission(
+            ctx, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        if (PickerLogic.shouldRequestStoragePermission(Build.VERSION.SDK_INT, granted)) {
+            toast("Meminta izin penyimpanan…")
+            try { permissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE) }
+            catch (e: Exception) { builtInList() }
+        } else builtInList()
+    }
     fun runImport() {
         val content = backupContent ?: run { toast("Pilih file backup dulu."); return }
         importing = true
@@ -249,7 +218,7 @@ fun App() {
             when (tab) {
                 0 -> {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF3A2A1C))) {
-                        Text("Native v0.1.1 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
+                        Text("Native v0.1.2 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
                             Modifier.padding(14.dp), color = Color(0xFFF0C9A8))
                     }
                     Spacer(Modifier.height(16.dp))
@@ -312,7 +281,7 @@ fun App() {
                     }
                     Spacer(Modifier.height(24.dp))
                     Text("Tentang", fontWeight = FontWeight.Bold)
-                    Text("Muse Switcher Android Native v0.1.1 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
+                    Text("Muse Switcher Android Native v0.1.2 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
                     Spacer(Modifier.height(16.dp))
                     OutlinedButton(onClick = {
                         scope.launch { withContext(Dispatchers.IO) { StateStore.clear(ctx) }
@@ -327,7 +296,9 @@ fun App() {
         AlertDialog(onDismissRequest = { foundFiles = null },
             title = { Text("Pilih file backup") },
             text = {
-                LazyColumn {
+                Column {
+                    if (files.isEmpty()) Text("Tidak ada file .musebackup/.json di folder Download atau Documents. Pindahkan file backup ke folder Download dulu, lalu ketuk Pilih file lagi.", color = Muted)
+                    LazyColumn {
                     items(files) { f ->
                         Column(Modifier.fillMaxWidth().clickable {
                             foundFiles = null; readUri(f.uri, f.name)
@@ -336,21 +307,30 @@ fun App() {
                             Text(f.location, color = Muted)
                         }
                     }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { foundFiles = null; systemPicker() }) { Text("Buka pemilih file sistem") }
                 }
             },
             confirmButton = { TextButton(onClick = { foundFiles = null }) { Text("Batal") } })
     }
 }
 
-/** Built-in fallback: scan Download/Documents via MediaStore + direct File API. */
-fun scanBackupFiles(ctx: android.content.Context): List<FoundFile> {
+/**
+ * Built-in primary scan: Download/Documents via MediaStore (Downloads +
+ * Files collections) and direct File API, plus the app external files dir.
+ * Returns files + exact scan errors so failures are never silent.
+ */
+fun scanBackupFiles(ctx: android.content.Context): Pair<List<FoundFile>, List<String>> {
     val found = LinkedHashMap<String, FoundFile>()
+    val errors = mutableListOf<String>()
     fun add(name: String, uri: Uri, loc: String) {
         if (name.endsWith(".musebackup", true) || name.endsWith(".json", true))
-            found.putIfAbsent(name.lowercase(), FoundFile(name, uri, loc))
+            found.putIfAbsent(name.lowercase() + "|" + uri, FoundFile(name, uri, loc))
     }
-    try {
-        if (Build.VERSION.SDK_INT >= 29) {
+    if (Build.VERSION.SDK_INT >= 29) {
+        // MediaStore Downloads collection (proper Android 10+/13 path).
+        try {
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
             ctx.contentResolver.query(collection,
                 arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
@@ -362,14 +342,35 @@ fun scanBackupFiles(ctx: android.content.Context): List<FoundFile> {
                     add(c.getString(nameI) ?: continue, uri, "Download")
                 }
             }
-        }
-    } catch (e: Exception) { /* fall through to File scan */ }
-    for ((dir, loc) in listOf(
+        } catch (e: Exception) { errors += "MediaStore Download: ${e.message}" }
+        // MediaStore Files collection, filtered to backup extensions.
+        try {
+            val collection = MediaStore.Files.getContentUri("external")
+            ctx.contentResolver.query(collection,
+                arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.DISPLAY_NAME,
+                    MediaStore.Files.FileColumns.RELATIVE_PATH),
+                "${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.Files.FileColumns.DISPLAY_NAME} LIKE ?",
+                arrayOf("%.musebackup", "%.json"), null)?.use { c ->
+                val idI = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+                val nameI = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                val pathI = c.getColumnIndex(MediaStore.Files.FileColumns.RELATIVE_PATH)
+                while (c.moveToNext()) {
+                    val uri = Uri.withAppendedPath(collection, c.getLong(idI).toString())
+                    add(c.getString(nameI) ?: continue, uri,
+                        if (pathI >= 0) (c.getString(pathI) ?: "Download") else "Download")
+                }
+            }
+        } catch (e: Exception) { errors += "MediaStore Files: ${e.message}" }
+    }
+    val dirs = mutableListOf<Pair<File?, String>>(
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) to "Download",
-        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS) to "Documents")) {
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS) to "Documents",
+        ctx.getExternalFilesDir(null) to "Folder aplikasi",
+        ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) to "Folder aplikasi/Download")
+    for ((dir, loc) in dirs) {
         try {
             dir?.listFiles()?.forEach { f: File -> if (f.isFile) add(f.name, Uri.fromFile(f), loc) }
-        } catch (e: Exception) { /* scoped storage may block; MediaStore path remains */ }
+        } catch (e: Exception) { errors += "$loc: ${e.message}" }
     }
-    return found.values.take(50)
+    return found.values.take(50) to errors
 }

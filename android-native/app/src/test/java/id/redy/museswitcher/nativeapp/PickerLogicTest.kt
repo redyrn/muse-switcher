@@ -14,10 +14,10 @@ class PickerLogicTest {
         assertFalse(PickerLogic.shouldRequestStoragePermission(32, true))
         assertFalse(PickerLogic.shouldRequestStoragePermission(33, true))
     }
-    @Test fun fallbackChainOrder() {
-        assertEquals(PickerLogic.Stage.OPEN_DOCUMENT, PickerLogic.nextStage(PickerLogic.Stage.PERMISSION))
-        assertEquals(PickerLogic.Stage.GET_CONTENT, PickerLogic.nextStage(PickerLogic.Stage.OPEN_DOCUMENT))
-        assertEquals(PickerLogic.Stage.BUILT_IN_LIST, PickerLogic.nextStage(PickerLogic.Stage.GET_CONTENT))
+    @Test fun builtInListIsPrimaryPath() {
+        assertEquals(PickerLogic.Stage.BUILT_IN_LIST, PickerLogic.primaryStage())
+        assertEquals(PickerLogic.Stage.BUILT_IN_LIST, PickerLogic.nextStage(PickerLogic.Stage.PERMISSION))
+        assertEquals(PickerLogic.Stage.BUILT_IN_LIST, PickerLogic.nextStage(PickerLogic.Stage.SYSTEM_PICKER))
         assertEquals(PickerLogic.Stage.DONE, PickerLogic.nextStage(PickerLogic.Stage.BUILT_IN_LIST))
     }
 }
