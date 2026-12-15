@@ -1,0 +1,68 @@
+# Relay Kehadiran Grup Online (Presence Relay)
+
+Worker Cloudflare kecil untuk fitur **Grup Online** di Muse Switcher.
+Terpisah dari `relay-worker/` (relay E2EE untuk HP) — yang ini hanya
+membawa sinyal kehadiran:
+
+- Aplikasi Muse Switcher di PC (peran `host`) mengumumkan grup online
+  dengan detak tiap 15 detik selama aplikasi terbuka dan fitur menyala.
+- Penjaga (watcher) di VM tiap anggota (peran `member`) membalas
+  `READY_ACK` dan detak berkala, jadi kedua sisi sama-sama tahu apakah
+  sisi lain menyala.
+- Kalau Switcher crash / PC mati tanpa pamit, detak berhenti dan relay
+  menandai grup offline sendiri setelah ±45 detik. Tidak ada status
+  online palsu yang nyangkut.
+- Kode pasangan (room id) di URL adalah rahasia bersama: hanya penjaga
+  yang dikonfigurasi dengan kode yang sama yang bisa masuk ruangan.
+  Tidak ada isi chat, cookie, atau data akun yang lewat sini.
+
+## Cara deploy (sekali saja)
+
+Butuh akun Cloudflare gratis dan Node.js di komputer.
+
+```bash
+cd presence-relay-worker
+npx wrangler login
+npx wrangler deploy
+```
+
+Setelah deploy, Wrangler menampilkan alamat seperti
+`https://muse-switcher-presence.<nama-kamu>.workers.dev`.
+Cek sehatnya:
+
+```bash
+curl https://muse-switcher-presence.<nama-kamu>.workers.dev/health
+# {"ok":true,"service":"muse-switcher-presence","version":1}
+```
+
+### Pakai domain sendiri (opsional, disarankan)
+
+Di dashboard Cloudflare: Workers & Pages → `muse-switcher-presence` →
+Settings → Domains & Routes → Add Custom Domain, misalnya
+`grup.redy.web.id`. Aplikasi Muse Switcher secara bawaan sudah
+mengarah ke `wss://grup.redy.web.id`, jadi kalau domain ini dipakai,
+tidak perlu mengubah apa pun di aplikasi.
+
+Kalau memakai alamat workers.dev, isi kolom **URL relay kehadiran** di
+panel Grup Online dengan `wss://muse-switcher-presence.<nama-kamu>.workers.dev`
+(boleh juga ditempel dalam bentuk `https://...`, aplikasi mengubahnya
+sendiri).
+
+## Cara menyambungkan anggota
+
+1. Di Muse Switcher, klik ikon Grup Online di samping ikon
+   Auto Connected, salin **kode pasangan** dari panelnya.
+2. Di VM anggota, isi konfigurasi penjaga (`watcher_ws.json`) dengan
+   URL relay yang sama, kode pasangan itu, dan nama anggota.
+3. Nyalakan toggle Grup Online di aplikasi. Anggota yang penjaganya
+   berjalan akan muncul di panel sebagai **Siap**.
+
+Mengganti kode pasangan (tombol **Ganti kode**) membuat kode lama tidak
+berlaku: semua penjaga anggota harus diperbarui dengan kode baru.
+
+## Tes lokal
+
+```bash
+node --check src/worker.js
+node --test test/presence.test.mjs
+```

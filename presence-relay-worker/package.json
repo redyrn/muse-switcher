@@ -1,0 +1,1 @@
+{"name":"muse-switcher-presence-relay","private":true,"scripts":{"test":"node --check src/worker.js && node --test test/presence.test.mjs"},"type":"module"}

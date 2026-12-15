@@ -5,6 +5,21 @@ import {
   canManualCheckAutoConnected,
   normalizeAutoConnectedSettings,
 } from "../shared/auto-connected";
+import {
+  GROUP_ONLINE_HEARTBEAT_MS,
+  applyMemberMessage,
+  applyPresenceSnapshot,
+  buildGroupOnlineWsUrl,
+  freshMembers,
+  generateGroupOnlineRoomId,
+  groupOnlineDotState,
+  isGroupOnlineConfigured,
+  isMemberFresh,
+  normalizeGroupOnlineSettings,
+  parseGroupOnlineMessage,
+  type GroupOnlineMemberState,
+  type GroupOnlineSettings,
+} from "../shared/group-online";
 import { BUILTIN_SKILL_PRESETS, SAMPLE_CUSTOM_PLUGIN_MANIFEST } from "../shared/skills-plugins";
 import type {
   AppSection,
@@ -296,6 +311,274 @@ function patchAutoConnected(patch: Partial<AutoConnectedSettings>): void {
   void runAction(() => api.updateSettings({ autoConnected: next }));
 }
 
+// ------------------------------------------------------------------ Group Online
+//
+// Separate feature from Auto Connected (which is untouched): while the app
+// is open and this toggle is on, the renderer connects to the presence
+// relay as role=host and announces the group online; member VM watchers
+// answer READY_ACK + heartbeats. Toggle off (or app closed) = no
+// connection, the group and its members are offline and unaware.
+
+let goLocalSettings: GroupOnlineSettings | null = null;
+
+function getGroupOnlineSettings(): GroupOnlineSettings {
+  if (goLocalSettings) return goLocalSettings;
+  const raw = snapshot?.settings.groupOnline;
+  if (!raw) {
+    // First run before the native layer has stored anything: show the
+    // default relay so the panel is ready to use, still off.
+    return normalizeGroupOnlineSettings({ relayUrl: "wss://grup.redy.web.id" });
+  }
+  return normalizeGroupOnlineSettings(raw);
+}
+
+const goSessionId = generateGroupOnlineRoomId().slice(0, 16);
+let goSocket: WebSocket | null = null;
+let goConnected = false;
+let goMembers: GroupOnlineMemberState[] = [];
+let goSeq = 0;
+let goHeartbeatTimer: number | null = null;
+let goReconnectTimer: number | null = null;
+let goReconnectDelayMs = 1000;
+let goActiveKey = ""; // relayUrl|roomId|groupName of the running client
+
+function goSend(payload: unknown): void {
+  if (goSocket && goSocket.readyState === WebSocket.OPEN) {
+    try {
+      goSocket.send(JSON.stringify(payload));
+    } catch {
+      // socket dying; onclose will schedule the reconnect
+    }
+  }
+}
+
+function goAnnounceOnline(): void {
+  const settings = getGroupOnlineSettings();
+  goSeq += 1;
+  goSend({
+    type: "GROUP_ONLINE",
+    groupName: settings.groupName,
+    sessionId: goSessionId,
+    seq: goSeq,
+    ts: Date.now(),
+  });
+}
+
+function goStopTimers(): void {
+  if (goHeartbeatTimer) window.clearInterval(goHeartbeatTimer);
+  if (goReconnectTimer) window.clearTimeout(goReconnectTimer);
+  goHeartbeatTimer = null;
+  goReconnectTimer = null;
+}
+
+/** Live-patch the top-bar dot and (if open) the panel, without a full
+ *  render that would clobber text the user is typing in the panel. */
+function paintGroupOnlineLive(): void {
+  const settings = getGroupOnlineSettings();
+  const dot = groupOnlineDotState(settings, goConnected, goMembers, Date.now());
+  const btn = document.getElementById("btn-open-group-online");
+  if (btn) {
+    btn.classList.remove("has-go-dot-ready", "has-go-dot-waiting", "has-go-dot-partial");
+    if (dot === "all-ready") btn.classList.add("has-go-dot-ready");
+    else if (dot === "waiting") btn.classList.add("has-go-dot-waiting");
+    else if (dot === "partial") btn.classList.add("has-go-dot-partial");
+    btn.title = groupOnlineTitle(settings);
+  }
+  const statusEl = document.getElementById("go-status-text");
+  if (statusEl) statusEl.textContent = groupOnlineStatusText(settings);
+  const listEl = document.getElementById("go-member-list");
+  if (listEl) {
+    listEl.innerHTML = renderGroupOnlineMemberRows();
+    if (resolveLang(languagePref) === "id-ID") {
+      applyLocalizedDomPass(listEl, "id-ID");
+    }
+  }
+}
+
+function groupOnlineTitle(settings: GroupOnlineSettings): string {
+  if (!settings.enabled) {
+    return bi("群组在线已关闭 · 点击查看", "Group Online is off · Click to view");
+  }
+  const fresh = freshMembers(goMembers, Date.now()).length;
+  return fresh > 0
+    ? bi("群组在线已开启 · 成员已就绪", "Group Online on · Members ready")
+    : bi("群组在线 · 正在等待成员", "Group Online · Waiting for members");
+}
+
+function groupOnlineStatusText(settings: GroupOnlineSettings): string {
+  if (!settings.enabled) {
+    return bi(
+      "已关闭 — 群组离线，成员不会感知。",
+      "Off — the group is offline and members are unaware."
+    );
+  }
+  if (!isGroupOnlineConfigured(settings)) {
+    return bi(
+      "尚未填写中继地址或配对码，群组暂时无法上线。",
+      "Relay URL or pairing code is missing, so the group cannot go online yet."
+    );
+  }
+  if (!goConnected) {
+    return bi("正在连接中继…", "Connecting to the relay…");
+  }
+  const fresh = freshMembers(goMembers, Date.now()).length;
+  if (fresh === 0) {
+    return bi(
+      "已上线 — 正在等待成员报告就绪。",
+      "Online — waiting for members to report ready."
+    );
+  }
+  return bi(`已上线 — ${fresh} 名成员已就绪`, `Online — ${fresh} member(s) ready`);
+}
+
+function renderGroupOnlineMemberRows(): string {
+  const now = Date.now();
+  if (goMembers.length === 0) {
+    return `<div class="hint-text" style="padding:14px 0;text-align:center">${bi(
+      "尚无成员报告。请在成员 VM 中用此配对码启动守护程序。",
+      "No members have reported yet. Start the watcher in a member VM with this pairing code."
+    )}</div>`;
+  }
+  return goMembers
+    .map((m) => {
+      const fresh = isMemberFresh(m, now);
+      const ageSecs = m.lastSeenMs > 0 ? Math.max(0, Math.round((now - m.lastSeenMs) / 1000)) : null;
+      const seen =
+        ageSecs === null
+          ? ""
+          : ageSecs < 5
+            ? bi("刚刚在线", "last seen just now")
+            : ageSecs < 120
+              ? bi(`${ageSecs} 秒前在线`, `last seen ${ageSecs}s ago`)
+              : bi(`${Math.round(ageSecs / 60)} 分钟前在线`, `last seen ${Math.round(ageSecs / 60)}m ago`);
+      return `
+          <div class="toggle-row">
+            <div>
+              <strong>${esc(m.memberName)}</strong>
+              <small>${esc(seen)}</small>
+            </div>
+            <span class="badge ${fresh ? "ok" : "warn"}">${fresh ? bi("已就绪", "Ready") : bi("无信号", "No signal")}</span>
+          </div>`;
+    })
+    .join("");
+}
+
+function goDisconnect(announceOffline: boolean): void {
+  goStopTimers();
+  if (goSocket) {
+    if (announceOffline) {
+      goSend({ type: "GROUP_OFFLINE", sessionId: goSessionId, ts: Date.now() });
+    }
+    const sock = goSocket;
+    goSocket = null;
+    sock.onopen = null;
+    sock.onmessage = null;
+    sock.onclose = null;
+    sock.onerror = null;
+    try {
+      sock.close();
+    } catch {
+      // already closed
+    }
+  }
+  goConnected = false;
+  goActiveKey = "";
+}
+
+function goConnect(settings: GroupOnlineSettings): void {
+  const url = buildGroupOnlineWsUrl(settings, "host");
+  if (!url) return;
+  goStopTimers();
+  goActiveKey = `${settings.relayUrl}|${settings.roomId}`;
+  const sock = new WebSocket(url);
+  goSocket = sock;
+  sock.onopen = () => {
+    if (goSocket !== sock) return;
+    goConnected = true;
+    goReconnectDelayMs = 1000;
+    goAnnounceOnline();
+    goStopTimers();
+    goHeartbeatTimer = window.setInterval(goAnnounceOnline, GROUP_ONLINE_HEARTBEAT_MS);
+    paintGroupOnlineLive();
+  };
+  sock.onmessage = (event) => {
+    if (goSocket !== sock) return;
+    const msg = parseGroupOnlineMessage(String(event.data ?? ""));
+    if (!msg) return;
+    if (
+      msg.type === "READY_ACK" ||
+      msg.type === "MEMBER_HEARTBEAT" ||
+      msg.type === "MEMBER_OFFLINE"
+    ) {
+      goMembers = applyMemberMessage(goMembers, msg, Date.now());
+      paintGroupOnlineLive();
+    } else if (msg.type === "PRESENCE") {
+      goMembers = applyPresenceSnapshot(goMembers, msg, Date.now());
+      paintGroupOnlineLive();
+    }
+  };
+  sock.onclose = () => {
+    if (goSocket !== sock) return;
+    goSocket = null;
+    goConnected = false;
+    goStopTimers();
+    paintGroupOnlineLive();
+    // Reconnect with backoff while the feature stays on.
+    const current = getGroupOnlineSettings();
+    if (current.enabled && isGroupOnlineConfigured(current)) {
+      goReconnectTimer = window.setTimeout(() => {
+        goReconnectDelayMs = Math.min(goReconnectDelayMs * 2, 30_000);
+        syncGroupOnlineClient();
+      }, goReconnectDelayMs);
+    }
+  };
+  sock.onerror = () => {
+    try {
+      sock.close();
+    } catch {
+      // onclose handles the rest
+    }
+  };
+}
+
+/** Start/stop/restart the presence client to match current settings. */
+function syncGroupOnlineClient(override?: GroupOnlineSettings): void {
+  const settings = override || getGroupOnlineSettings();
+  if (!settings.enabled || !isGroupOnlineConfigured(settings)) {
+    if (goSocket || goConnected) {
+      goDisconnect(settings.enabled ? false : true);
+      paintGroupOnlineLive();
+    }
+    return;
+  }
+  const key = `${settings.relayUrl}|${settings.roomId}`;
+  if (goSocket && key === goActiveKey) {
+    // Same room: just re-announce (e.g. group name changed).
+    if (goConnected) goAnnounceOnline();
+    return;
+  }
+  if (!override && goReconnectTimer) return; // backoff in progress
+  if (goSocket) goDisconnect(true);
+  goConnect(settings);
+  paintGroupOnlineLive();
+}
+
+function patchGroupOnline(patch: Partial<GroupOnlineSettings>): void {
+  const next = normalizeGroupOnlineSettings({ ...getGroupOnlineSettings(), ...patch });
+  if (next.enabled && !next.roomId) {
+    next.roomId = generateGroupOnlineRoomId();
+  }
+  goLocalSettings = next;
+  syncGroupOnlineClient(next);
+  void runAction(() => api.updateSettings({ groupOnline: next }));
+}
+
+window.addEventListener("beforeunload", () => {
+  if (goSocket && goConnected) {
+    goSend({ type: "GROUP_OFFLINE", sessionId: goSessionId, ts: Date.now() });
+  }
+});
+
 function saveSharedCapabilities(): void {
   try {
     localStorage.setItem(CAP_STORAGE_KEY, JSON.stringify(sharedCapabilities));
@@ -420,6 +703,11 @@ type ModalState =
     }
   | {
       kind: "auto_connected";
+    }
+  | {
+      kind: "group_online";
+      groupNameInput: string;
+      relayUrlInput: string;
     }
   | {
       kind: "tasks";
@@ -824,6 +1112,17 @@ function renderTopBar(): string {
         : acDot === "error"
           ? "has-ac-dot-error"
           : "";
+  const goSettings = getGroupOnlineSettings();
+  const goDot = groupOnlineDotState(goSettings, goConnected, goMembers, Date.now());
+  const goDotCls =
+    goDot === "all-ready"
+      ? "has-go-dot-ready"
+      : goDot === "waiting"
+        ? "has-go-dot-waiting"
+        : goDot === "partial"
+          ? "has-go-dot-partial"
+          : "";
+  const goTitle = groupOnlineTitle(goSettings);
   const acTitle = !acSettings.enabled
     ? bi("Auto Connected 已关闭 · 点击查看", "Auto Connected is off · Click to view")
     : acDot === "ready"
@@ -878,6 +1177,7 @@ function renderTopBar(): string {
         <button class="top-icon-btn ${snapshot.relayState?.running ? "has-online-dot" : ""}" id="btn-open-relay-modal" data-no-drag="1" title="${snapshot.relayState?.running ? bi("手机互联运行中 · 点击查看扫码配对", "Mobile Relay running") : bi("手机互联（Muse Relay）· 手机扫码连接多个 Muse 账号", "Mobile Relay Pairing")}">${ICO.phone}</button>
         <button class="top-icon-btn ${sec === "sync" ? "active" : ""}" data-nav="sync" data-no-drag="1" title="加密备份与 WebDAV 同步">${ICO.sync}</button>
         ${isWinPlatform() ? `<button class="top-icon-btn ${acDotCls} ${modal?.kind === "auto_connected" ? "active" : ""}" id="btn-open-auto-connected" data-no-drag="1" title="${acTitle}">${ICO.autoConnected}</button>` : ""}
+        ${isWinPlatform() ? `<button class="top-icon-btn ${goDotCls} ${modal?.kind === "group_online" ? "active" : ""}" id="btn-open-group-online" data-no-drag="1" title="${esc(goTitle)}">${ICO.groupOnline}</button>` : ""}
         <button class="top-icon-btn ${sec === "settings" ? "active" : ""}" data-nav="settings" data-no-drag="1" title="偏好设置与检查更新">${ICO.settings}</button>
         <button class="top-icon-btn top-lang-btn" id="btn-toggle-lang" data-no-drag="1" data-no-i18n="1" title="${resolveLang(languagePref) === "zh-CN" ? "Switch to English" : resolveLang(languagePref) === "en-US" ? "Ganti ke Bahasa Indonesia" : "切换为简体中文"}">${resolveLang(languagePref) === "zh-CN" ? "EN" : resolveLang(languagePref) === "en-US" ? "ID" : "中"}</button>
         <button class="top-icon-btn" id="btn-toggle-theme" data-no-drag="1" title="切换深浅色主题">${isDark ? ICO.sun : ICO.moon}</button>
@@ -3079,6 +3379,60 @@ if (modal.kind === "auto_connected") {
     `;
   }
 
+  if (modal.kind === "group_online") {
+    const go = getGroupOnlineSettings();
+    return `
+      <div class="${modalBackdropCls}" id="modal-backdrop">
+        <div class="modal-box" style="max-width:480px">
+          <div class="modal-head">
+            <span>${ICO.groupOnline} ${bi("群组在线", "Group Online")}</span>
+            <button class="icon-op" id="btn-close-modal">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <div class="toggle-row">
+              <div>
+                <strong>${bi("群组在线状态", "Group online presence")}</strong>
+                <small>${bi(
+                  "应用打开且开启时，群组会通过中继宣布上线，成员 VM 会报告就绪；关闭时群组与成员均离线且不会感知。",
+                  "While the app is open and this is on, the group is announced online through the relay and member VMs report ready. Off means the group and its members are offline and unaware."
+                )}</small>
+              </div>
+              <input type="checkbox" class="switch" id="go-modal-toggle" ${go.enabled ? "checked" : ""} />
+            </div>
+            <div class="hint-text" id="go-status-text" style="padding:6px 0 2px">${esc(groupOnlineStatusText(go))}</div>
+            <div class="field">
+              <label>${bi("群组名称", "Group name")}</label>
+              <input id="go-group-name" class="input" value="${esc(modal.groupNameInput)}" placeholder="${bi("例如：Tim Coding Muse", "e.g. Tim Coding Muse")}" />
+            </div>
+            <div class="field">
+              <label>${bi("在线中继地址", "Presence relay URL")}</label>
+              <input id="go-relay-url" class="input mono" value="${esc(modal.relayUrlInput)}" placeholder="wss://grup.redy.web.id" />
+            </div>
+            <div class="field">
+              <label>${bi("配对码", "Pairing code")}</label>
+              <div style="display:flex;gap:8px;align-items:center">
+                <input id="go-room-id" class="input mono" value="${esc(go.roomId)}" readonly style="flex:1;min-width:0" />
+                <button class="btn sm" id="btn-go-copy-code">${bi("复制", "Copy")}</button>
+                <button class="btn sm" id="btn-go-rotate-code">${ICO.refresh} ${bi("更换配对码", "Rotate code")}</button>
+              </div>
+              <small class="hint-text">${bi(
+                "把此配对码填入每个成员 VM 的守护程序配置。任何持有此码的人都能加入房间，请妥善保管。",
+                "Put this code in each member VM watcher config. Anyone with the code can join the room, so keep it private."
+              )}</small>
+            </div>
+            <div class="field">
+              <label>${bi("成员", "Members")}</label>
+              <div id="go-member-list">${renderGroupOnlineMemberRows()}</div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn primary" id="btn-cancel-modal">${bi("关闭", "Close")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   if (modal.kind === "tasks") {
     const rows = modal.items
       .map(
@@ -3549,6 +3903,71 @@ function bindEvents(): void {
       await openModal(null);
       await runAction(() => api.setSection("settings"));
     })();
+  });
+  document.getElementById("btn-open-group-online")?.addEventListener("click", () => {
+    const go = getGroupOnlineSettings();
+    if (!go.roomId) {
+      // Mint the pairing code up front so it can be copied into member
+      // VM watcher configs before the feature is ever switched on.
+      patchGroupOnline({ roomId: generateGroupOnlineRoomId() });
+    }
+    void openModal({
+      kind: "group_online",
+      groupNameInput: go.groupName,
+      relayUrlInput: go.relayUrl,
+    });
+  });
+  document.getElementById("go-modal-toggle")?.addEventListener("change", (e) => {
+    patchGroupOnline({ enabled: (e.target as HTMLInputElement).checked });
+  });
+  document.getElementById("go-group-name")?.addEventListener("input", (e) => {
+    if (modal?.kind === "group_online") {
+      modal.groupNameInput = (e.target as HTMLInputElement).value;
+    }
+  });
+  document.getElementById("go-group-name")?.addEventListener("change", (e) => {
+    patchGroupOnline({ groupName: (e.target as HTMLInputElement).value });
+  });
+  document.getElementById("go-relay-url")?.addEventListener("input", (e) => {
+    if (modal?.kind === "group_online") {
+      modal.relayUrlInput = (e.target as HTMLInputElement).value;
+    }
+  });
+  document.getElementById("go-relay-url")?.addEventListener("change", (e) => {
+    const value = (e.target as HTMLInputElement).value.trim();
+    const normalized = normalizeGroupOnlineSettings({ relayUrl: value }).relayUrl;
+    if (value && !normalized) {
+      showToast(
+        bi(
+          "中继地址格式不正确，请填写如 wss://grup.redy.web.id",
+          "Invalid relay URL. Use e.g. wss://grup.redy.web.id"
+        ),
+        true
+      );
+      render();
+      return;
+    }
+    if (modal?.kind === "group_online") modal.relayUrlInput = normalized;
+    patchGroupOnline({ relayUrl: normalized });
+  });
+  document.getElementById("btn-go-copy-code")?.addEventListener("click", () => {
+    const code = getGroupOnlineSettings().roomId;
+    if (!code) return;
+    void navigator.clipboard
+      ?.writeText(code)
+      .then(() => showToast(bi("配对码已复制", "Pairing code copied"), false))
+      .catch(() => showToast(code, false));
+  });
+  document.getElementById("btn-go-rotate-code")?.addEventListener("click", () => {
+    patchGroupOnline({ roomId: generateGroupOnlineRoomId() });
+    showToast(
+      bi(
+        "已生成新配对码。请更新所有成员 VM 的守护程序，旧配对码已失效。",
+        "New pairing code created. Update every member VM watcher, the old code no longer works."
+      ),
+      false
+    );
+    render();
   });
   document.getElementById("btn-toggle-mini-mode")?.addEventListener("click", () => {
     void toggleMiniCompanion();
@@ -5111,6 +5530,14 @@ async function init(): Promise<void> {
     }
     const prevSnap = snapshot;
     snapshot = next;
+    if (
+      goLocalSettings &&
+      JSON.stringify(normalizeGroupOnlineSettings(next.settings.groupOnline)) ===
+        JSON.stringify(goLocalSettings)
+    ) {
+      goLocalSettings = null;
+    }
+    syncGroupOnlineClient();
     // Never interrupt an active modal with unrelated background account/quota snapshots
     if (modal && modal.kind !== "update" && modal.kind !== "downloads") {
       if (modal.kind === "relay") {
@@ -5126,6 +5553,12 @@ async function init(): Promise<void> {
           JSON.stringify(prevSnap?.settings?.autoConnected ?? null) ===
             JSON.stringify(next.settings?.autoConnected ?? null);
         if (acSame) return;
+      } else if (modal.kind === "group_online") {
+        // Pairing-code rotation / toggle results must refresh the panel.
+        const goSame =
+          JSON.stringify(prevSnap?.settings?.groupOnline ?? null) ===
+          JSON.stringify(next.settings?.groupOnline ?? null);
+        if (goSame) return;
       } else {
         return;
       }
@@ -5136,6 +5569,7 @@ async function init(): Promise<void> {
   snapshot = await api.getSnapshot();
   document.documentElement.dataset.platform = snapshot.platform || "darwin";
   syncLanguageToBackend();
+  syncGroupOnlineClient();
   render();
   maybeAutoPromptUpdate(snapshot);
 }
