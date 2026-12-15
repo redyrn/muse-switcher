@@ -70,28 +70,39 @@ jobs:
           name: muse-switcher-android-native-emulator-screenshot
           path: emulator-screenshot.png
           if-no-files-found: ignore
-      - name: Generate ephemeral signing key
+      - name: Decode stable signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          keytool -genkeypair -v -keystore /tmp/ephemeral.jks -alias muse-switcher \
-            -keyalg RSA -keysize 2048 -validity 365 \
-            -storepass ephemeral -keypass ephemeral \
-            -dname "CN=Muse Switcher, O=redyrn, C=ID"
-      - name: Build release APK (unsigned) and sign
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/muse-switcher-release.keystore
+          test -s /tmp/muse-switcher-release.keystore
+      - name: Build release APK (unsigned) and sign (stable keystore)
         working-directory: android-native
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           gradle assembleRelease --stacktrace
           APK=$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          test -n "$APK"
+          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -f -p 4 "$APK" /tmp/app-release-aligned.apk
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign \
-            --ks /tmp/ephemeral.jks --ks-pass pass:ephemeral --key-pass pass:ephemeral \
-            --out /tmp/Muse-Switcher-Android-Native-0.1.4-release.apk "$APK"
+            --ks /tmp/muse-switcher-release.keystore \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
+            --key-pass "pass:$ANDROID_KEY_PASSWORD" \
+            --out /tmp/Muse-Switcher-Android-Native-0.1.5-release.apk /tmp/app-release-aligned.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs /tmp/Muse-Switcher-Android-Native-0.1.5-release.apk
       - name: Package APK (size gate)
         run: |
           mkdir -p dist-android-native
-          cp /tmp/Muse-Switcher-Android-Native-0.1.4-release.apk dist-android-native/
+          cp /tmp/Muse-Switcher-Android-Native-0.1.5-release.apk dist-android-native/
           cd dist-android-native
-          sha256sum *.apk > Muse-Switcher-Android-Native-0.1.4-release.apk.sha256
+          sha256sum *.apk > Muse-Switcher-Android-Native-0.1.5-release.apk.sha256
           ls -lh
-          SIZE=$(stat -c%s Muse-Switcher-Android-Native-0.1.4-release.apk)
+          SIZE=$(stat -c%s Muse-Switcher-Android-Native-0.1.5-release.apk)
           echo "APK size: $SIZE bytes"
           if [ "$SIZE" -gt 20971520 ]; then
             echo "::error::APK exceeds 20 MB size gate"
@@ -108,6 +119,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release upload "${{ inputs.release_tag }}" \
-            dist-android-native/Muse-Switcher-Android-Native-0.1.4-release.apk \
-            dist-android-native/Muse-Switcher-Android-Native-0.1.4-release.apk.sha256 \
+            dist-android-native/Muse-Switcher-Android-Native-0.1.5-release.apk \
+            dist-android-native/Muse-Switcher-Android-Native-0.1.5-release.apk.sha256 \
             --clobber || echo "Release upload skipped (release may not exist)"
