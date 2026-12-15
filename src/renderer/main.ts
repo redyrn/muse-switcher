@@ -382,10 +382,12 @@ function paintGroupOnlineLive(): void {
     if (dot === "all-ready") btn.classList.add("has-go-dot-ready");
     else if (dot === "waiting") btn.classList.add("has-go-dot-waiting");
     else if (dot === "partial") btn.classList.add("has-go-dot-partial");
-    btn.title = groupOnlineTitle(settings);
+    // Live-painted text bypasses the render DOM pass, so localize here
+    // (bi() yields English for id-ID; localizeText maps it to Indonesian).
+    btn.title = localizeText(groupOnlineTitle(settings));
   }
   const statusEl = document.getElementById("go-status-text");
-  if (statusEl) statusEl.textContent = groupOnlineStatusText(settings);
+  if (statusEl) statusEl.textContent = localizeText(groupOnlineStatusText(settings));
   const listEl = document.getElementById("go-member-list");
   if (listEl) {
     listEl.innerHTML = renderGroupOnlineMemberRows();
