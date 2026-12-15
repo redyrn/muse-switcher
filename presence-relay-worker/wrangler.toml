@@ -2,6 +2,11 @@ name = "muse-switcher-presence"
 main = "src/worker.js"
 compatibility_date = "2025-03-01"
 
+# Custom domain Redy; app default relay is wss://grup.redy.web.id
+routes = [
+  { pattern = "grup.redy.web.id", custom_domain = true }
+]
+
 [durable_objects]
 bindings = [
   { name = "PRESENCE_ROOM", class_name = "PresenceRoom" }
