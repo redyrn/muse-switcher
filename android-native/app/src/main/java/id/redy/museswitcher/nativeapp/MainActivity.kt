@@ -271,7 +271,7 @@ fun App() {
             when (tab) {
                 0 -> {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF3A2A1C))) {
-                        Text("Native v0.1.5 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
+                        Text("Native v0.1.6 — setiap akun punya sesi login sendiri di HP ini. Login sekali per akun, sesi tersimpan terpisah.",
                             Modifier.padding(14.dp), color = Color(0xFFF0C9A8))
                     }
                     Spacer(Modifier.height(16.dp))
@@ -335,7 +335,7 @@ fun App() {
                     }
                     Spacer(Modifier.height(24.dp))
                     Text("Tentang", fontWeight = FontWeight.Bold)
-                    Text("Muse Switcher Android Native v0.1.5 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
+                    Text("Muse Switcher Android Native v0.1.6 — Kotlin + Jetpack Compose. Sesi login terpisah per akun (maksimal 8 slot).", color = Muted)
                     Spacer(Modifier.height(16.dp))
                     OutlinedButton(onClick = {
                         scope.launch { withContext(Dispatchers.IO) { StateStore.clear(ctx) }

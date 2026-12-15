@@ -28,8 +28,21 @@ abstract class AccountWebViewActivity(private val slot: Int) : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val accountId = intent.getStringExtra("accountId") ?: "slot$slot"
-        // Must precede any WebView creation in this process.
-        WebView.setDataDirectorySuffix("account-$slot-" + accountId.hashCode().toString(16))
+        // Must precede any WebView creation in this process, and may only
+        // be called ONCE per process: a second call throws
+        // IllegalStateException (field crash 2026-12-15: open account,
+        // back to list, tap same account again in the still-alive
+        // :accountN process). Guard with a process-static flag.
+        if (DataDirectoryGuard.shouldSetSuffix(suffixApplied)) {
+            try {
+                WebView.setDataDirectorySuffix(
+                    DataDirectoryGuard.suffix(slot, accountId))
+            } catch (e: IllegalStateException) {
+                // Already set in this process (e.g. by a previous
+                // activity instance); reuse the existing directory.
+            }
+            suffixApplied = true
+        }
         val wv = WebView(this)
         wv.settings.javaScriptEnabled = true
         wv.settings.domStorageEnabled = true
@@ -80,7 +93,27 @@ abstract class AccountWebViewActivity(private val slot: Int) : Activity() {
         setContentView(root)
         if (savedInstanceState == null) wv.loadUrl("https://muse.ai")
     }
-    override fun onPause() { super.onPause(); CookieManager.getInstance().flush() }
+    override fun onPause() {
+        webView?.onPause()
+        CookieManager.getInstance().flush()
+        super.onPause()
+    }
+    override fun onResume() { super.onResume(); webView?.onResume() }
+    override fun onDestroy() {
+        webView?.let { wv ->
+            (wv.parent as? android.view.ViewGroup)?.removeView(wv)
+            wv.stopLoading()
+            wv.webChromeClient = null
+            wv.destroy()
+        }
+        webView = null
+        super.onDestroy()
+    }
+    companion object {
+        // Process-static: survives activity recreation within the
+        // :accountN process, resets only when the process dies.
+        @Volatile private var suffixApplied = false
+    }
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         val wv = webView
@@ -111,4 +144,11 @@ object AccountBarLogic {
         if (canGoBack) BackAction.WEB_HISTORY else BackAction.RETURN_TO_LIST
     fun label(accountLabel: String?, slot: Int): String =
         accountLabel?.trim()?.takeIf { it.isNotEmpty() } ?: "Akun $slot"
+}
+
+/** Pure, unit-testable guard for WebView.setDataDirectorySuffix. */
+object DataDirectoryGuard {
+    fun shouldSetSuffix(alreadyApplied: Boolean): Boolean = !alreadyApplied
+    fun suffix(slot: Int, accountId: String): String =
+        "account-$slot-" + accountId.hashCode().toString(16)
 }
