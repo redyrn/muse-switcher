@@ -2456,7 +2456,7 @@ function renderSettingsStage(): string {
                   { v: 8, label: "最多 8 个（全预热）" },
                 ]
                   .map((opt) => {
-                    const cur = st.isolateSameProxyKeepAlive ? 1 : (st.sameProxyWarmLimit ?? 2);
+                    const cur = st.isolateSameProxyKeepAlive ? 1 : (st.sameProxyWarmLimit ?? 8);
                     const matched = cur === opt.v || (opt.v === 8 && cur > 3);
                     return `<option value="${opt.v}" ${matched ? "selected" : ""}>${opt.label}</option>`;
                   })
@@ -2468,7 +2468,7 @@ function renderSettingsStage(): string {
                 <strong>后台账号静默休眠（降低同 IP 风控）</strong>
                 <small>切走后自动暂停隐藏账号的后台长连接与心跳请求，减少同网络下的并发活动并节省内存与电量；切回时自动无感恢复。</small>
               </div>
-              <input type="checkbox" class="switch" id="set-pause-bg-conns" ${st.pauseBackgroundConnections !== false ? "checked" : ""} />
+              <input type="checkbox" class="switch" id="set-pause-bg-conns" ${st.pauseBackgroundConnections ? "checked" : ""} />
             </div>
             ${isWinPlatform() ? (() => {
               const ac = getAutoConnectedSettings();
