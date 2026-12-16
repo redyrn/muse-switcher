@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  COMMAND_TTL_MS,
+  MAX_COMMANDS_PER_MEMBER,
+  ackCommands,
   buildHostPresence,
   buildPresence,
   hostExpiryAction,
@@ -9,8 +12,12 @@ import {
   isHostOnline,
   isValidRole,
   isValidRoom,
+  enqueueCommand,
   mergeMemberInfos,
   parseClientMessage,
+  parseCommandAck,
+  parseCommandPost,
+  pendingFor,
   parseHttpMemberPresence,
   pruneHttpMembers,
 } from "../src/presence-logic.js";
@@ -211,4 +218,153 @@ test("host presence view answers polling members", () => {
   assert.equal(offline.hostOnline, false);
   assert.equal(offline.sessionId, "");
   assert.equal(offline.groupName, "");
+});
+
+test("command post is validated: room, member, text bounds, optional id", () => {
+  assert.deepEqual(
+    parseCommandPost({ room: ROOM, memberId: "juno-vm", text: "  halo tim  ", id: "msg-1" }),
+    { room: ROOM, memberId: "juno-vm", text: "halo tim", id: "msg-1" }
+  );
+  // "all" is a valid target; id may be omitted.
+  assert.deepEqual(parseCommandPost({ room: ROOM, memberId: "all", text: "gas" }), {
+    room: ROOM,
+    memberId: "all",
+    text: "gas",
+    id: "",
+  });
+  assert.equal(parseCommandPost({ room: "short", memberId: "juno-vm", text: "x" }), null);
+  assert.equal(parseCommandPost({ room: ROOM, text: "x" }), null);
+  assert.equal(parseCommandPost({ room: ROOM, memberId: "juno-vm", text: "   " }), null);
+  assert.equal(
+    parseCommandPost({ room: ROOM, memberId: "juno-vm", text: "x".repeat(8_001) }),
+    null
+  );
+  assert.ok(parseCommandPost({ room: ROOM, memberId: "juno-vm", text: "x".repeat(8_000) }));
+  assert.equal(parseCommandPost({ room: ROOM, memberId: "juno-vm", text: "x", id: " " }), null);
+  assert.equal(parseCommandPost(null), null);
+  // memberId / id are cleaned to 64 chars.
+  const cleaned = parseCommandPost({
+    room: ROOM,
+    memberId: ` ${"m".repeat(80)} `,
+    text: "x",
+    id: "i".repeat(80),
+  });
+  assert.equal(cleaned.memberId.length, 64);
+  assert.equal(cleaned.id.length, 64);
+});
+
+test("command ack is validated and ids deduped", () => {
+  assert.deepEqual(
+    parseCommandAck({ room: ROOM, memberId: "juno-vm", ids: ["a", "a", " b ", ""] }),
+    { room: ROOM, memberId: "juno-vm", ids: ["a", "b"] }
+  );
+  assert.equal(parseCommandAck({ room: ROOM, memberId: "all", ids: ["a"] }), null);
+  assert.equal(parseCommandAck({ room: ROOM, memberId: "juno-vm", ids: [] }), null);
+  assert.equal(parseCommandAck({ room: ROOM, memberId: "juno-vm", ids: "a" }), null);
+  assert.equal(parseCommandAck({ room: "short", memberId: "juno-vm", ids: ["a"] }), null);
+});
+
+test("enqueue dedupes by id and generates one when absent", () => {
+  const now = 1_000_000;
+  const first = enqueueCommand([], { memberId: "juno-vm", text: "satu", id: "msg-1" }, now);
+  assert.equal(first.enqueued, true);
+  assert.equal(first.queue.length, 1);
+  assert.deepEqual(first.command, {
+    id: "msg-1",
+    memberId: "juno-vm",
+    text: "satu",
+    createdAtMs: now,
+    ackedBy: [],
+  });
+  // Host retry with the same id: no duplicate, original kept.
+  const retry = enqueueCommand(
+    first.queue,
+    { memberId: "juno-vm", text: "satu (retry)", id: "msg-1" },
+    now + 5_000
+  );
+  assert.equal(retry.deduped, true);
+  assert.equal(retry.enqueued, false);
+  assert.equal(retry.queue.length, 1);
+  assert.equal(retry.queue[0].text, "satu");
+  // No id: one is generated and unique.
+  const a = enqueueCommand(retry.queue, { memberId: "juno-vm", text: "dua" }, now);
+  const b = enqueueCommand(a.queue, { memberId: "juno-vm", text: "tiga" }, now);
+  assert.ok(a.command.id && b.command.id && a.command.id !== b.command.id);
+  assert.equal(b.queue.length, 3);
+  // Invalid command is refused without touching the queue contents.
+  const bad = enqueueCommand(b.queue, { memberId: "", text: "x" }, now);
+  assert.equal(bad.enqueued, false);
+  assert.equal(bad.queue.length, 3);
+});
+
+test("enqueue caps at 50 per member, dropping that member's oldest", () => {
+  const now = 1_000_000;
+  let queue = [];
+  for (let i = 0; i < MAX_COMMANDS_PER_MEMBER + 5; i += 1) {
+    queue = enqueueCommand(queue, { memberId: "juno-vm", text: `m${i}`, id: `id-${i}` }, now + i).queue;
+  }
+  queue = enqueueCommand(queue, { memberId: "pax-vm", text: "lain", id: "id-pax" }, now).queue;
+  const juno = queue.filter((c) => c.memberId === "juno-vm");
+  assert.equal(juno.length, MAX_COMMANDS_PER_MEMBER);
+  assert.equal(juno[0].id, "id-5"); // oldest five dropped
+  assert.equal(juno[juno.length - 1].id, `id-${MAX_COMMANDS_PER_MEMBER + 4}`);
+  assert.equal(queue.some((c) => c.id === "id-pax"), true);
+});
+
+test("pendingFor returns own + all commands, hides acked and expired", () => {
+  const now = 10_000_000;
+  let queue = [];
+  queue = enqueueCommand(queue, { memberId: "juno-vm", text: "buat juno", id: "c1" }, now).queue;
+  queue = enqueueCommand(queue, { memberId: "pax-vm", text: "buat pax", id: "c2" }, now).queue;
+  queue = enqueueCommand(queue, { memberId: "all", text: "buat semua", id: "c3" }, now).queue;
+  queue = enqueueCommand(
+    queue,
+    { memberId: "juno-vm", text: "basi", id: "c0" },
+    now - COMMAND_TTL_MS - 1
+  ).queue;
+
+  assert.deepEqual(
+    pendingFor(queue, "juno-vm", now).map((c) => c.id),
+    ["c1", "c3"]
+  );
+  assert.deepEqual(
+    pendingFor(queue, "pax-vm", now).map((c) => c.id),
+    ["c2", "c3"]
+  );
+  // Public shape only: no ack bookkeeping leaks.
+  assert.deepEqual(pendingFor(queue, "juno-vm", now)[0], {
+    id: "c1",
+    memberId: "juno-vm",
+    text: "buat juno",
+    createdAtMs: now,
+  });
+  assert.deepEqual(pendingFor(queue, "", now), []);
+  // Exactly at the TTL boundary it is still pending; past it, gone.
+  assert.equal(pendingFor(queue, "juno-vm", now + COMMAND_TTL_MS).length, 2);
+  assert.equal(pendingFor(queue, "juno-vm", now + COMMAND_TTL_MS + 1).length, 0);
+});
+
+test("ack prunes specific-member commands, keeps all until TTL", () => {
+  const now = 10_000_000;
+  let queue = [];
+  queue = enqueueCommand(queue, { memberId: "juno-vm", text: "buat juno", id: "c1" }, now).queue;
+  queue = enqueueCommand(queue, { memberId: "all", text: "buat semua", id: "c3" }, now).queue;
+
+  const acked = ackCommands(queue, "juno-vm", ["c1", "c3", "tidak-ada"], now);
+  assert.deepEqual(acked.ackedIds, ["c1", "c3"]);
+  // c1 pruned immediately; c3 kept for other members.
+  assert.deepEqual(acked.queue.map((c) => c.id), ["c3"]);
+  assert.deepEqual(pendingFor(acked.queue, "juno-vm", now), []);
+  assert.deepEqual(
+    pendingFor(acked.queue, "pax-vm", now).map((c) => c.id),
+    ["c3"]
+  );
+  // Acking again (or acking someone else's command) is a no-op.
+  const again = ackCommands(acked.queue, "juno-vm", ["c3"], now);
+  assert.deepEqual(again.ackedIds, []);
+  const notMine = ackCommands(queue, "pax-vm", ["c1"], now);
+  assert.deepEqual(notMine.ackedIds, []);
+  assert.equal(notMine.queue.length, 2);
+  // The "all" command finally expires with the TTL.
+  assert.deepEqual(pendingFor(acked.queue, "pax-vm", now + COMMAND_TTL_MS + 1), []);
 });

@@ -362,3 +362,141 @@ export function groupOnlineDotState(
   if (fresh === 0) return "waiting";
   return fresh === members.length ? "all-ready" : "partial";
 }
+
+// ------------------------------------------------------------------ outbox
+//
+// Command outbox (Grup Online phase 2): when a group message times
+// out because a member account was still warming up, the host app
+// queues the original user text on the presence relay (POST
+// /commands) for that member's watcher to deliver, instead of the
+// message being lost until a manual retry. Pure planning logic only;
+// the renderer owns persistence, fetch, and retry.
+
+/** Relay command text limit, mirrors the relay's MAX_COMMAND_TEXT_CHARS. */
+export const GROUP_ONLINE_COMMAND_MAX_CHARS = 8_000;
+
+/**
+ * HTTPS endpoint for queueing commands on the relay: the ws(s) base
+ * becomes http(s) plus /commands. The room/pairing code travels in
+ * the POST body, never in this URL. Returns "" for an unusable relay.
+ */
+export function buildCommandPostUrl(
+  settings: Pick<GroupOnlineSettings, "relayUrl">
+): string {
+  const base = normalizeGroupOnlineRelayUrl(settings.relayUrl);
+  if (!base) return "";
+  const httpBase = base.startsWith("wss://")
+    ? `https://${base.slice("wss://".length)}`
+    : `http://${base.slice("ws://".length)}`;
+  return `${httpBase}/commands`;
+}
+
+/**
+ * Relay memberId for a group-message sender: the reporting member
+ * whose name (or id) matches the sender case-insensitively, else a
+ * slug of the sender name + "-vm" (the watcher id convention, e.g.
+ * "Juno" -> "juno-vm"). Capped at the relay's 64-char memberId limit.
+ */
+export function memberIdForSender(
+  senderName: string,
+  members: ReadonlyArray<Pick<PresenceMemberInfo, "memberId" | "memberName">>
+): string {
+  const wanted = (senderName || "").trim().toLowerCase();
+  if (wanted) {
+    const match = members.find(
+      (m) =>
+        m.memberName.trim().toLowerCase() === wanted ||
+        m.memberId.trim().toLowerCase() === wanted
+    );
+    if (match) return match.memberId.slice(0, 64);
+  }
+  const slug = wanted
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 61)
+    .replace(/-+$/, "");
+  return `${slug || "member"}-vm`;
+}
+
+/**
+ * True for the "account still warming up, message not sent" timeout
+ * error, in English or Indonesian display form — and in the Chinese
+ * source form the backend actually stores on the message (the UI
+ * localizes it only at render time, so the stored snapshot carries
+ * the Chinese text; matching only EN/ID would never fire).
+ */
+export function isWarmingTimeoutError(error: unknown): boolean {
+  if (typeof error !== "string" || !error) return false;
+  return (
+    /timed out waiting for the account to become ready/i.test(error) ||
+    /waktu tunggu akun siap habis/i.test(error) ||
+    error.includes("等待账号就绪超时")
+  );
+}
+
+/** Structural view of a group message (no types.ts import). */
+export interface OutboxGroupMessageLike {
+  id: string;
+  role: string;
+  senderName: string;
+  content: string;
+  status?: string | null;
+  error?: string | null;
+}
+
+/** Structural view of a group chat (no types.ts import). */
+export interface OutboxGroupChatLike {
+  id: string;
+  messages: ReadonlyArray<OutboxGroupMessageLike>;
+}
+
+export interface PlannedOutboxCommand {
+  /** Relay dedupe id: the failed assistant message's id. */
+  commandId: string;
+  senderName: string;
+  /** The preceding user message text, capped at the relay limit. */
+  text: string;
+  groupId: string;
+}
+
+/**
+ * Plan relay commands for assistant messages that failed with the
+ * warming-up timeout and have not been queued yet. The command text
+ * is the nearest preceding user message in the same group (the text
+ * that never reached that member). Already-queued ids and duplicate
+ * message ids are skipped, as are failures with no preceding user
+ * text or no sender to address the command to.
+ */
+export function planOutboxCommands(
+  groupChats: ReadonlyArray<OutboxGroupChatLike>,
+  alreadyQueuedIds: ReadonlySet<string> | ReadonlyArray<string>
+): PlannedOutboxCommand[] {
+  const queued =
+    alreadyQueuedIds instanceof Set ? alreadyQueuedIds : new Set(alreadyQueuedIds);
+  const planned: PlannedOutboxCommand[] = [];
+  const seen = new Set<string>();
+  for (const chat of groupChats || []) {
+    const messages = chat?.messages || [];
+    for (let i = 0; i < messages.length; i += 1) {
+      const msg = messages[i];
+      if (!msg || msg.role !== "assistant") continue;
+      if (msg.status && msg.status !== "error") continue;
+      if (!isWarmingTimeoutError(msg.error)) continue;
+      if (!msg.id || queued.has(msg.id) || seen.has(msg.id)) continue;
+      const senderName = (msg.senderName || "").trim();
+      if (!senderName) continue;
+      let text = "";
+      for (let j = i - 1; j >= 0; j -= 1) {
+        const prev = messages[j];
+        if (prev?.role === "user" && prev.content?.trim()) {
+          text = prev.content.trim().slice(0, GROUP_ONLINE_COMMAND_MAX_CHARS);
+          break;
+        }
+      }
+      if (!text) continue;
+      seen.add(msg.id);
+      planned.push({ commandId: msg.id, senderName, text, groupId: chat.id });
+    }
+  }
+  return planned;
+}

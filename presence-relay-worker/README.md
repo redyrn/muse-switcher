@@ -14,7 +14,9 @@ membawa sinyal kehadiran:
   online palsu yang nyangkut.
 - Kode pasangan (room id) di URL adalah rahasia bersama: hanya penjaga
   yang dikonfigurasi dengan kode yang sama yang bisa masuk ruangan.
-  Tidak ada isi chat, cookie, atau data akun yang lewat sini.
+  Tidak ada cookie atau data akun yang lewat sini. Satu pengecualian:
+  antrean perintah di bawah ini menyimpan teks pesan grup yang gagal
+  terkirim karena anggota masih memanas, maksimal 24 jam.
 
 ## Cara deploy (sekali saja)
 
@@ -32,7 +34,7 @@ Cek sehatnya:
 
 ```bash
 curl https://muse-switcher-presence.<nama-kamu>.workers.dev/health
-# {"ok":true,"service":"muse-switcher-presence","version":1}
+# {"ok":true,"service":"muse-switcher-presence","version":2}
 ```
 
 ### Pakai domain sendiri (opsional, disarankan)
@@ -77,6 +79,31 @@ Anggota HTTPS muncul di panel sama seperti anggota WebSocket dan
 kedaluwarsa setelah ±45 detik tanpa laporan. Penjaga (`watcher_ws.py`)
 memakainya otomatis kalau WebSocket gagal tersambung
 (`"transport": "auto"`, bawaan; bisa dipaksa `"https"` atau `"ws"`).
+
+## Antrean perintah (pesan yang gagal karena anggota memanas)
+
+Kalau pesan grup gagal terkirim karena akun anggota masih memanas
+(warming up) sampai batas waktu habis, aplikasi mengantrekan teks
+aslinya di relay untuk anggota itu, bukan membuangnya. Penjaga di VM
+anggota mengambil antreannya, menyampaikan perintahnya, lalu
+mengonfirmasi (ack). Kode pasangan yang sama, badan permintaan
+maksimal 32 KB:
+
+- `POST /commands` dengan JSON
+  `{"room": "<kode pasangan>", "memberId": "juno-vm" | "all", "text": "...", "id": "<id pesan>"}`.
+  `text` 1–8000 karakter; `id` opsional tapi disarankan — kirim ulang
+  dengan `id` yang sama tidak menggandakan antrean (dedupe).
+- `GET /commands?room=<kode pasangan>&memberId=juno-vm` menjawab
+  `{"ok": true, "commands": [{"id", "memberId", "text", "createdAtMs"}]}`
+  berisi perintah untuk anggota itu (termasuk yang ditujukan ke
+  `"all"`) yang belum di-ack olehnya.
+- `POST /commands/ack` dengan JSON
+  `{"room": "...", "memberId": "juno-vm", "ids": ["<id>", ...]}`.
+  Perintah khusus anggota itu langsung dihapus; perintah `"all"`
+  disembunyikan dari yang sudah ack dan baru hilang saat kedaluwarsa.
+
+Antrean dibatasi 50 perintah per anggota (yang tertua dibuang dulu)
+dan semua perintah kedaluwarsa 24 jam setelah diantrekan.
 
 ## Tes lokal
 

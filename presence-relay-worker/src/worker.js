@@ -7,7 +7,10 @@
  * heartbeat, member VM watchers answer READY_ACK / MEMBER_HEARTBEAT,
  * and both sides learn whether the other is on. The room id in the URL
  * is the unguessable pairing code and acts as the shared secret; no
- * chat content, cookies, or account data ever pass through here.
+ * cookies or account data ever pass through here. The one exception
+ * is the command queue below: when a group message times out on a
+ * warming-up member, the host queues that message text here (same
+ * room secret, 24h TTL) for the member watcher to deliver.
  *
  * A crashed host (no GROUP_OFFLINE, heartbeat stops) is expired
  * server-side by a Durable Object alarm after HOST_EXPIRY_MS, so the
@@ -22,9 +25,12 @@
 
 import {
   HOST_EXPIRY_MS,
+  MAX_COMMAND_BODY_BYTES,
   MAX_FRAME_BYTES,
+  ackCommands,
   buildHostPresence,
   buildPresence,
+  enqueueCommand,
   hostExpiryAction,
   httpMemberMessage,
   isHostOnline,
@@ -32,7 +38,11 @@ import {
   isValidRoom,
   mergeMemberInfos,
   parseClientMessage,
+  parseCommandAck,
+  parseCommandPost,
   parseHttpMemberPresence,
+  pendingFor,
+  pruneCommandQueue,
   pruneHttpMembers,
 } from "./presence-logic.js";
 
@@ -49,6 +59,33 @@ function jsonResponse(obj, status = 200) {
   });
 }
 
+/** Read a JSON body with a byte cap; returns { body } or { error } (a Response). */
+async function readJsonBody(request, maxBytes) {
+  const raw = await request.text();
+  if (new TextEncoder().encode(raw).length > maxBytes) {
+    return { error: jsonResponse({ ok: false, error: "body too large" }, 413) };
+  }
+  try {
+    return { body: JSON.parse(raw) };
+  } catch {
+    return { error: jsonResponse({ ok: false, error: "invalid json" }, 400) };
+  }
+}
+
+/** Forward a validated command-queue call to the room's Durable Object. */
+function forwardToRoom(env, room, url, payload) {
+  const id = env.PRESENCE_ROOM.idFromName(room);
+  const stub = env.PRESENCE_ROOM.get(id);
+  if (payload === undefined) return stub.fetch(new Request(url, { method: "GET" }));
+  return stub.fetch(
+    new Request(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+  );
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -57,7 +94,7 @@ export default {
     }
     if (url.pathname === "/health" || url.pathname === "/") {
       return new Response(
-        JSON.stringify({ ok: true, service: "muse-switcher-presence", version: 1 }),
+        JSON.stringify({ ok: true, service: "muse-switcher-presence", version: 2 }),
         { status: 200, headers: { "Content-Type": "application/json", ...CORS_HEADERS } }
       );
     }
@@ -98,6 +135,32 @@ export default {
       const id = env.PRESENCE_ROOM.idFromName(room);
       const stub = env.PRESENCE_ROOM.get(id);
       return stub.fetch(request);
+    }
+    // Command queue (Grup Online phase 2): the host app queues a group
+    // message that timed out on a warming-up member; the member
+    // watcher polls for its commands and acks delivery. Same room
+    // secret as presence; bodies capped at MAX_COMMAND_BODY_BYTES.
+    if (url.pathname === "/commands" && request.method === "POST") {
+      const { body, error } = await readJsonBody(request, MAX_COMMAND_BODY_BYTES);
+      if (error) return error;
+      const cmd = parseCommandPost(body);
+      if (!cmd) return jsonResponse({ ok: false, error: "invalid command" }, 400);
+      return forwardToRoom(env, cmd.room, request.url, cmd);
+    }
+    if (url.pathname === "/commands" && request.method === "GET") {
+      const room = (url.searchParams.get("room") || "").trim();
+      const memberId = (url.searchParams.get("memberId") || "").trim().slice(0, 64);
+      if (!isValidRoom(room) || !memberId) {
+        return jsonResponse({ ok: false, error: "invalid room or member id" }, 400);
+      }
+      return forwardToRoom(env, room, request.url);
+    }
+    if (url.pathname === "/commands/ack" && request.method === "POST") {
+      const { body, error } = await readJsonBody(request, MAX_COMMAND_BODY_BYTES);
+      if (error) return error;
+      const ack = parseCommandAck(body);
+      if (!ack) return jsonResponse({ ok: false, error: "invalid ack" }, 400);
+      return forwardToRoom(env, ack.room, request.url, ack);
     }
     if (url.pathname === "/ws") {
       const room = (url.searchParams.get("room") || "").trim();
@@ -226,6 +289,63 @@ export class PresenceRoom {
     });
   }
 
+  async commandQueue() {
+    return (await this.state.storage.get("commandQueue")) || [];
+  }
+
+  /** POST /commands (already validated by the outer worker). */
+  async handleCommandPost(request) {
+    let cmd = null;
+    try {
+      cmd = parseCommandPost(await request.json());
+    } catch {
+      cmd = null;
+    }
+    if (!cmd) return jsonResponse({ ok: false, error: "invalid command" }, 400);
+    const result = enqueueCommand(await this.commandQueue(), cmd, Date.now());
+    await this.state.storage.put("commandQueue", result.queue);
+    return jsonResponse({
+      ok: true,
+      id: result.command?.id || "",
+      deduped: result.deduped,
+      queued: result.queue.length,
+    });
+  }
+
+  /** GET /commands?room&memberId — commands still owed to that member. */
+  async handleCommandList(url) {
+    const memberId = (url.searchParams.get("memberId") || "").trim().slice(0, 64);
+    if (!memberId) {
+      return jsonResponse({ ok: false, error: "invalid member id" }, 400);
+    }
+    const now = Date.now();
+    const stored = await this.commandQueue();
+    const pruned = pruneCommandQueue(stored, now);
+    if (pruned.length !== stored.length) {
+      await this.state.storage.put("commandQueue", pruned);
+    }
+    return jsonResponse({ ok: true, commands: pendingFor(pruned, memberId, now) });
+  }
+
+  /** POST /commands/ack (already validated by the outer worker). */
+  async handleCommandAck(request) {
+    let ack = null;
+    try {
+      ack = parseCommandAck(await request.json());
+    } catch {
+      ack = null;
+    }
+    if (!ack) return jsonResponse({ ok: false, error: "invalid ack" }, 400);
+    const result = ackCommands(
+      await this.commandQueue(),
+      ack.memberId,
+      ack.ids,
+      Date.now()
+    );
+    await this.state.storage.put("commandQueue", result.queue);
+    return jsonResponse({ ok: true, acked: result.ackedIds.length });
+  }
+
   async broadcastPresence(except) {
     const payload = await this.presencePayload();
     for (const ws of this.state.getWebSockets()) {
@@ -241,6 +361,15 @@ export class PresenceRoom {
     }
     if (url.pathname === "/presence/host" && request.method === "GET") {
       return jsonResponse({ ok: true, ...(await this.hostPresence()) });
+    }
+    if (url.pathname === "/commands" && request.method === "POST") {
+      return this.handleCommandPost(request);
+    }
+    if (url.pathname === "/commands" && request.method === "GET") {
+      return this.handleCommandList(url);
+    }
+    if (url.pathname === "/commands/ack" && request.method === "POST") {
+      return this.handleCommandAck(request);
     }
     const role = url.searchParams.get("role") === "host" ? "host" : "member";
     const memberId = (url.searchParams.get("memberId") || "").trim().slice(0, 64);
