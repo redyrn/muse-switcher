@@ -1,7 +1,9 @@
 """Automated test: watcher_ws.py against local mock presence relays.
 
 Part 1 (WebSocket) and part 2 (HTTPS polling fallback for VMs whose
-proxy stalls WS upgrades; transport="https" against a mock HTTP relay).
+proxy stalls WS upgrades; transport="https" against a mock HTTP relay,
+including the command outbox: GET /commands -> data/inbox.jsonl ->
+POST /commands/ack, deduped on re-poll, served by MCP list_commands).
 
 Mock relay (stdlib socket WebSocket server) plays the relay + host:
 1. Member connects with role=member and the pairing code in the URL.
@@ -288,11 +290,18 @@ class MockHttpsRelay(http.server.ThreadingHTTPServer):
         self.host_online = False
         self.session_id = ""
         self.posts = []
+        self.commands = []
+        self.acks = []
+        self.command_polls = 0
         self.lock = threading.Lock()
 
     def kinds(self):
         with self.lock:
             return [post.get("kind") for post in self.posts]
+
+    def ack_ids(self):
+        with self.lock:
+            return [ack.get("ids") for ack in self.acks]
 
 
 class _HttpsHandler(http.server.BaseHTTPRequestHandler):
@@ -310,10 +319,15 @@ class _HttpsHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
-        assert self.path == "/presence/member", self.path
         assert body.get("room") == ROOM, body
         assert body.get("memberId") == "anggota-vm", body
         assert "Mozilla" in (self.headers.get("User-Agent") or "")
+        if self.path == "/commands/ack":
+            with self.server.lock:
+                self.server.acks.append(body)
+            self._json({"ok": True})
+            return
+        assert self.path == "/presence/member", self.path
         with self.server.lock:
             self.server.posts.append(body)
         self._json(
@@ -326,6 +340,15 @@ class _HttpsHandler(http.server.BaseHTTPRequestHandler):
         )
 
     def do_GET(self):
+        if self.path.startswith("/commands?"):
+            query = self.path.split("?", 1)[1]
+            assert f"room={ROOM}" in query, self.path
+            assert "memberId=anggota-vm" in query, self.path
+            with self.server.lock:
+                self.server.command_polls += 1
+                commands = list(self.server.commands)
+            self._json({"ok": True, "commands": commands})
+            return
         assert self.path.startswith("/presence/host?"), self.path
         self._json(
             {
@@ -412,6 +435,72 @@ def test_https():
         assert relay.kinds().count("ready") == 1, relay.posts
         assert relay.kinds().count("heartbeat") >= 3, relay.posts
         print("PASS HTTPS heartbeat berkala tanpa ACK berulang")
+
+        # Command outbox: relay menitipkan satu perintah; penjaga
+        # harus menulisnya sekali ke inbox.jsonl lalu meng-ACK.
+        # Relay sengaja terus mengembalikan perintah yang sama
+        # (simulasi ACK hilang) -> poll berikutnya tidak boleh
+        # menduplikasi inbox, tapi harus ACK lagi.
+        relay.commands = [
+            {"id": "cmd-1", "text": "halo grup, cek status",
+             "createdAtMs": 1234567890}
+        ]
+        inbox_path = state_dir / "inbox.jsonl"
+        wait_until(
+            lambda: inbox_path.exists()
+            and len(inbox_path.read_text().strip().splitlines()) == 1,
+            10,
+            "HTTPS perintah masuk -> inbox.jsonl satu baris",
+        )
+        entry = json.loads(inbox_path.read_text().strip())
+        assert entry["id"] == "cmd-1", entry
+        assert entry["text"] == "halo grup, cek status", entry
+        assert entry["createdAtMs"] == 1234567890, entry
+        assert isinstance(entry["received_at"], float), entry
+        wait_until(lambda: ["cmd-1"] in relay.ack_ids(), 5,
+                   "HTTPS perintah di-ACK ke relay")
+        wait_state(
+            state_dir / "state.json",
+            lambda s: s.get("inbox_count") == 1,
+            5,
+            "HTTPS state.json inbox_count=1",
+        )
+        polls_before = relay.command_polls
+        time.sleep(1.8)  # beberapa siklus poll ulang perintah sama
+        assert relay.command_polls > polls_before, relay.command_polls
+        lines = inbox_path.read_text().strip().splitlines()
+        assert len(lines) == 1, lines
+        assert relay.ack_ids().count(["cmd-1"]) >= 2, relay.acks
+        print("PASS HTTPS poll ulang perintah sama -> inbox tetap "
+              "satu (dedupe), ACK dikirim lagi")
+        relay.commands = []
+
+        # MCP list_commands membaca inbox yang sama.
+        mcp_env = dict(env, WATCHER_STATE_DIR=str(state_dir))
+        mcp = subprocess.run(
+            [sys.executable, str(HERE / "mcp_server.py")],
+            input="\n".join([
+                json.dumps({"jsonrpc": "2.0", "id": 1,
+                            "method": "initialize", "params": {}}),
+                json.dumps({"jsonrpc": "2.0", "id": 2,
+                            "method": "tools/list"}),
+                json.dumps({"jsonrpc": "2.0", "id": 3,
+                            "method": "tools/call",
+                            "params": {"name": "list_commands",
+                                       "arguments": {}}}),
+            ]) + "\n",
+            capture_output=True, text=True, env=mcp_env, timeout=10,
+            cwd=str(HERE),
+        )
+        replies = [json.loads(l) for l in mcp.stdout.splitlines() if l]
+        tool_names = [t["name"] for t in replies[1]["result"]["tools"]]
+        assert "list_commands" in tool_names, tool_names
+        payload = json.loads(
+            replies[2]["result"]["content"][0]["text"])
+        assert payload["count"] == 1, payload
+        assert payload["commands"][0]["id"] == "cmd-1", payload
+        assert payload["commands"][0]["text"] == "halo grup, cek status"
+        print("PASS MCP list_commands mengembalikan inbox")
 
         relay.host_online = False
         wait_state(

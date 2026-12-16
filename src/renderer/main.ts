@@ -9,13 +9,16 @@ import {
   GROUP_ONLINE_HEARTBEAT_MS,
   applyMemberMessage,
   applyPresenceSnapshot,
+  buildCommandPostUrl,
   buildGroupOnlineWsUrl,
   freshMembers,
   generateGroupOnlineRoomId,
   groupOnlineDotState,
   isGroupOnlineConfigured,
   isMemberFresh,
+  memberIdForSender,
   normalizeGroupOnlineSettings,
+  planOutboxCommands,
   parseGroupOnlineMessage,
   type GroupOnlineMemberState,
   type GroupOnlineSettings,
@@ -342,6 +345,42 @@ let goReconnectTimer: number | null = null;
 let goReconnectDelayMs = 1000;
 let goActiveKey = ""; // relayUrl|roomId|groupName of the running client
 
+// Command outbox: ids of warming-timeout failures already queued on
+// the relay, persisted so a restart never re-queues them (the relay
+// also dedupes by id). goOutboxCount is this session's queued total,
+// shown in the panel status.
+const GO_OUTBOX_STORAGE_KEY = "muse_group_online_outbox_v1";
+const goOutboxQueued: Set<string> = loadGoOutboxQueued();
+let goOutboxCount = 0;
+let goOutboxInFlight = false;
+let goOutboxRetryAfterMs = 0;
+
+function loadGoOutboxQueued(): Set<string> {
+  try {
+    const raw = localStorage.getItem(GO_OUTBOX_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((v): v is string => typeof v === "string").slice(-500));
+    }
+  } catch {
+    // corrupted storage: start empty; relay dedupe still protects us
+  }
+  return new Set();
+}
+
+function persistGoOutboxQueued(): void {
+  try {
+    const ids = [...goOutboxQueued].slice(-500);
+    if (ids.length < goOutboxQueued.size) {
+      goOutboxQueued.clear();
+      for (const id of ids) goOutboxQueued.add(id);
+    }
+    localStorage.setItem(GO_OUTBOX_STORAGE_KEY, JSON.stringify(ids));
+  } catch {
+    // storage full/unavailable: in-memory set still guards this session
+  }
+}
+
 function goSend(payload: unknown): void {
   if (goSocket && goSocket.readyState === WebSocket.OPEN) {
     try {
@@ -408,29 +447,42 @@ function groupOnlineTitle(settings: GroupOnlineSettings): string {
 }
 
 function groupOnlineStatusText(settings: GroupOnlineSettings): string {
+  const queuedSuffix =
+    goOutboxCount > 0
+      ? bi(` · ${goOutboxCount} 条指令已排队`, ` · ${goOutboxCount} command(s) queued`)
+      : "";
   if (!settings.enabled) {
-    return bi(
-      "已关闭 — 群组离线，成员不会感知。",
-      "Off — the group is offline and members are unaware."
+    return (
+      bi(
+        "已关闭 — 群组离线，成员不会感知。",
+        "Off — the group is offline and members are unaware."
+      ) + queuedSuffix
     );
   }
   if (!isGroupOnlineConfigured(settings)) {
-    return bi(
-      "尚未填写中继地址或配对码，群组暂时无法上线。",
-      "Relay URL or pairing code is missing, so the group cannot go online yet."
+    return (
+      bi(
+        "尚未填写中继地址或配对码，群组暂时无法上线。",
+        "Relay URL or pairing code is missing, so the group cannot go online yet."
+      ) + queuedSuffix
     );
   }
   if (!goConnected) {
-    return bi("正在连接中继…", "Connecting to the relay…");
+    return bi("正在连接中继…", "Connecting to the relay…") + queuedSuffix;
   }
   const fresh = freshMembers(goMembers, Date.now()).length;
   if (fresh === 0) {
-    return bi(
-      "已上线 — 正在等待成员报告就绪。",
-      "Online — waiting for members to report ready."
+    return (
+      bi(
+        "已上线 — 正在等待成员报告就绪。",
+        "Online — waiting for members to report ready."
+      ) + queuedSuffix
     );
   }
-  return bi(`已上线 — ${fresh} 名成员已就绪`, `Online — ${fresh} member(s) ready`);
+  return (
+    bi(`已上线 — ${fresh} 名成员已就绪`, `Online — ${fresh} member(s) ready`) +
+    queuedSuffix
+  );
 }
 
 function renderGroupOnlineMemberRows(): string {
@@ -573,6 +625,53 @@ function patchGroupOnline(patch: Partial<GroupOnlineSettings>): void {
   goLocalSettings = next;
   syncGroupOnlineClient(next);
   void runAction(() => api.updateSettings({ groupOnline: next }));
+}
+
+/** Queue warming-timeout group messages on the relay for the member
+ *  watcher to deliver. Runs off the snapshot hook; failures stay
+ *  unmarked and retry on a later snapshot (throttled), successes are
+ *  persisted so they are never queued twice. */
+function maybeQueueOutboxCommands(): void {
+  if (goOutboxInFlight || !snapshot) return;
+  if (Date.now() < goOutboxRetryAfterMs) return;
+  const settings = getGroupOnlineSettings();
+  if (!settings.enabled || !isGroupOnlineConfigured(settings)) return;
+  const url = buildCommandPostUrl(settings);
+  if (!url) return;
+  const planned = planOutboxCommands(snapshot.groupChats, goOutboxQueued);
+  if (planned.length === 0) return;
+  goOutboxInFlight = true;
+  void (async () => {
+    let queuedAny = false;
+    let failedAny = false;
+    for (const cmd of planned) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            room: settings.roomId,
+            memberId: memberIdForSender(cmd.senderName, goMembers),
+            text: cmd.text,
+            id: cmd.commandId,
+          }),
+        });
+        if (!res.ok) throw new Error(`relay ${res.status}`);
+        goOutboxQueued.add(cmd.commandId);
+        goOutboxCount += 1;
+        queuedAny = true;
+      } catch {
+        failedAny = true; // unmarked: retried on a later snapshot
+      }
+    }
+    if (failedAny) goOutboxRetryAfterMs = Date.now() + 30_000;
+    if (queuedAny) {
+      persistGoOutboxQueued();
+      paintGroupOnlineLive();
+    }
+  })().finally(() => {
+    goOutboxInFlight = false;
+  });
 }
 
 window.addEventListener("beforeunload", () => {
@@ -5540,6 +5639,7 @@ async function init(): Promise<void> {
       goLocalSettings = null;
     }
     syncGroupOnlineClient();
+    maybeQueueOutboxCommands();
     // Never interrupt an active modal with unrelated background account/quota snapshots
     if (modal && modal.kind !== "update" && modal.kind !== "downloads") {
       if (modal.kind === "relay") {

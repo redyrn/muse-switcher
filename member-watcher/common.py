@@ -15,6 +15,7 @@ BASE = Path(os.environ.get("WATCHER_STATE_DIR")
 SIGNAL = BASE / "signal.json"   # written by watcher (relay presence)
 STATE = BASE / "state.json"     # written by watcher (this VM member)
 EVENTS = BASE / "events.log"    # append-only jsonl audit trail
+INBOX = BASE / "inbox.jsonl"    # group commands delivered to this member
 
 
 def now() -> float:

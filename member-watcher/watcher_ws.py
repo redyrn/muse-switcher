@@ -4,7 +4,11 @@ Connects to the presence relay as role=member using a JSON config file
 (no hardcoded secret), tracks whether the host (Muse Switcher on
 Redy's PC) has the group online, answers READY_ACK + heartbeats, and
 writes data/state.json + data/signal.json, which mcp_server.py in
-this folder reads for the Muse in this VM.
+this folder reads for the Muse in this VM. On the HTTPS transport
+it also polls the relay command outbox (GET /commands) after every
+presence POST, appends new commands to data/inbox.jsonl (deduped
+by id, ACKed via POST /commands/ack), and exposes inbox_count in
+state.json; mcp_server.py serves them via list_commands.
 
 Python stdlib only, including a minimal WebSocket client, so it can
 run in any member VM without installing packages.
@@ -395,6 +399,45 @@ class HttpsPresenceClient:
         )
         return self._request_json(request)
 
+    def get_commands(self) -> list:
+        """GET pending group commands for this member from the relay
+        outbox. Returns a list of {id, text, createdAtMs} dicts."""
+        query = urllib.parse.urlencode(
+            {"room": self.room, "memberId": self.member_id}
+        )
+        request = urllib.request.Request(
+            f"{self.base}/commands?{query}",
+            headers={"User-Agent": self.USER_AGENT, "Origin": self.base},
+        )
+        resp = self._request_json(request)
+        commands = resp.get("commands")
+        if commands is None:
+            commands = resp.get("items")
+        if not isinstance(commands, list):
+            return []
+        return [c for c in commands if isinstance(c, dict)]
+
+    def ack_commands(self, ids) -> dict:
+        """POST acknowledgement so the relay can drop delivered
+        commands from this member's outbox."""
+        ids = list(ids or [])
+        if not ids:
+            return {"ok": True, "acked": 0}
+        body = json.dumps(
+            {"room": self.room, "memberId": self.member_id, "ids": ids}
+        ).encode()
+        request = urllib.request.Request(
+            f"{self.base}/commands/ack",
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": self.USER_AGENT,
+                "Origin": self.base,
+            },
+        )
+        return self._request_json(request)
+
 
 class Watcher:
     def __init__(self, config: dict, state_dir: Path):
@@ -414,6 +457,122 @@ class Watcher:
         self.last_host_msg_at = None
         self.relay_connected = False
         self._last_state_write = 0.0
+        self._inbox_seen, self.inbox_count = self._load_inbox_index()
+
+    def _load_inbox_index(self):
+        """Seen command ids + inbox size, recovered from disk so a
+        watcher restart never re-delivers a command. The inbox file
+        itself is authoritative; inbox-seen.json is a cache that also
+        covers ids whose inbox line was later trimmed by hand."""
+        seen = set()
+        count = 0
+        try:
+            lines = (self.state_dir / "inbox.jsonl").read_text(
+                encoding="utf-8"
+            ).splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            count += 1
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(rec, dict) and rec.get("id") is not None:
+                seen.add(str(rec["id"]))
+        try:
+            cached = json.loads(
+                (self.state_dir / "inbox-seen.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            for cid in cached.get("ids", []):
+                seen.add(str(cid))
+        except (OSError, json.JSONDecodeError, AttributeError):
+            pass
+        return seen, count
+
+    def poll_commands(self, client) -> int:
+        """Fetch pending commands, append new ones to data/inbox.jsonl
+        (deduped by id), then ACK every id the relay sent — including
+        duplicates, so a lost ACK does not wedge the outbox. Returns
+        how many commands were newly stored. Never raises: failures
+        are logged and the heartbeat loop carries on."""
+        try:
+            commands = client.get_commands()
+        except Exception as exc:
+            self.log(
+                "commands_poll_error",
+                member=self.member_id,
+                error=str(exc),
+            )
+            return 0
+        ack_ids = []
+        new = 0
+        for cmd in commands or []:
+            if not isinstance(cmd, dict):
+                continue
+            cid = cmd.get("id")
+            if cid is None or str(cid) == "":
+                continue
+            key = str(cid)
+            if key in self._inbox_seen:
+                ack_ids.append(cid)
+                continue
+            record = {
+                "id": cid,
+                "text": str(cmd.get("text") or ""),
+                "createdAtMs": cmd.get("createdAtMs"),
+                "received_at": now(),
+            }
+            try:
+                self.state_dir.mkdir(parents=True, exist_ok=True)
+                with (self.state_dir / "inbox.jsonl").open(
+                    "a", encoding="utf-8"
+                ) as f:
+                    f.write(json.dumps(record) + "\n")
+            except OSError as exc:
+                # Not stored -> do not ACK; relay keeps it for retry.
+                self.log(
+                    "commands_inbox_error",
+                    member=self.member_id,
+                    error=str(exc),
+                )
+                break
+            self._inbox_seen.add(key)
+            self.inbox_count += 1
+            new += 1
+            ack_ids.append(cid)
+            self.log(
+                "command_received",
+                member=self.member_id,
+                command_id=key,
+            )
+        if new:
+            try:
+                write_json(
+                    self.state_dir / "inbox-seen.json",
+                    {"ids": sorted(self._inbox_seen)},
+                )
+            except OSError as exc:
+                self.log(
+                    "commands_seen_error",
+                    member=self.member_id,
+                    error=str(exc),
+                )
+        if ack_ids:
+            try:
+                client.ack_commands(ack_ids)
+            except Exception as exc:
+                self.log(
+                    "commands_ack_error",
+                    member=self.member_id,
+                    error=str(exc),
+                )
+        return new
 
     def log(self, kind: str, **fields) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -443,6 +602,7 @@ class Watcher:
                 "heartbeat_age_s": age,
                 "host_online": self.host_online,
                 "relay_connected": self.relay_connected,
+                "inbox_count": self.inbox_count,
                 "updated_at": t,
             },
         )
@@ -650,7 +810,11 @@ class Watcher:
                         )
                     elif self.host_online:
                         self.set_host_offline("presence_offline")
-                    self.write_state()
+                    # Command outbox: poll after every presence POST.
+                    # poll_commands never raises; force a state write
+                    # when new commands landed so inbox_count is fresh.
+                    new_commands = self.poll_commands(client)
+                    self.write_state(force=new_commands > 0)
                     self._sleep_interruptible(self.heartbeat_secs)
                 except (
                     OSError,

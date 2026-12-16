@@ -1,15 +1,16 @@
 """Minimal stdio MCP server for the Grup Online member watcher.
 
-Exposes two tools to the Muse in this VM:
+Exposes three tools to the Muse in this VM:
 - group_status: is the group online, am I in standby, since when?
 - ack_ready:    record that this member acknowledges readiness.
+- list_commands: last group commands delivered to data/inbox.jsonl.
 
 JSON-RPC 2.0 over stdin/stdout, one message per line, stdlib only.
 """
 import json
 import sys
 
-from common import SIGNAL, STATE, log_event, now, read_json
+from common import INBOX, SIGNAL, STATE, log_event, now, read_json
 
 TOOLS = [
     {
@@ -23,6 +24,19 @@ TOOLS = [
         "description": "Catat pengakuan siap anggota ini untuk sesi "
                        "grup yang sedang online.",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "list_commands",
+        "description": "Perintah grup terakhir yang masuk ke kotak "
+                       "masuk anggota ini (data/inbox.jsonl), "
+                       "bawaan 20 terakhir.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1,
+                          "maximum": 100, "default": 20},
+            },
+        },
     },
 ]
 
@@ -42,6 +56,30 @@ def group_status() -> dict:
         "member_ack_at": st.get("ack_at") if st else None,
         "heartbeat_age_s": round(t - sig["heartbeat_at"], 1) if sig else None,
     }
+
+
+def list_commands(limit: int = 20) -> dict:
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 20
+    limit = max(1, min(limit, 100))
+    entries = []
+    try:
+        lines = INBOX.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(rec, dict):
+            entries.append(rec)
+    return {"commands": entries[-limit:], "count": len(entries)}
 
 
 def handle(msg: dict):
@@ -68,6 +106,9 @@ def handle(msg: dict):
             log_event("mcp_ack_ready", session=payload["session_id"],
                       group_online=payload["group_online"])
             payload = {"acknowledged": payload["group_online"], **payload}
+        elif name == "list_commands":
+            args = msg.get("params", {}).get("arguments") or {}
+            payload = list_commands(args.get("limit", 20))
         else:
             return {"jsonrpc": "2.0", "id": mid, "error": {
                 "code": -32602, "message": f"unknown tool {name}"}}

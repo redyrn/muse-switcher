@@ -896,6 +896,12 @@ export const EN_TO_ID_REGEX_RULES: Array<[RegExp, string]> = [
   [/^(\d+)s$/, "$1 dtk"],
   [/^(\d+) min$/, "$1 menit"],
   [/^Staggered checks every (\d+)s · (\d+)\/(\d+) ready$/, "Pemeriksaan bergiliran setiap $1 dtk · $2/$3 siap"],
+  // Grup Online status + command-outbox queued count (main.ts bi() suffix)
+  [/^Online — (\d+) member\(s\) ready · (\d+) command\(s\) queued$/, "Online — $1 anggota siap · $2 perintah dalam antrean"],
+  [/^Online — waiting for members to report ready\. · (\d+) command\(s\) queued$/, "Online — menunggu anggota melapor siap. · $1 perintah dalam antrean"],
+  [/^Connecting to the relay… · (\d+) command\(s\) queued$/, "Menghubungkan ke relay… · $1 perintah dalam antrean"],
+  [/^Off — the group is offline and members are unaware\. · (\d+) command\(s\) queued$/, "Mati — grup offline dan anggota tidak mengetahuinya. · $1 perintah dalam antrean"],
+  [/^Relay URL or pairing code is missing, so the group cannot go online yet\. · (\d+) command\(s\) queued$/, "URL relay atau kode pasangan belum ada, jadi grup belum bisa online. · $1 perintah dalam antrean"],
   [/^Online — (\d+) member\(s\) ready$/, "Online — $1 anggota siap"],
   [/^last seen (\d+)s ago$/, "terakhir terlihat $1 dtk lalu"],
   [/^last seen (\d+)m ago$/, "terakhir terlihat $1 menit lalu"],

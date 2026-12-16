@@ -15,11 +15,15 @@ Isi folder:
 - `watcher_ws.py` — penjaganya. Python 3 stdlib saja, tidak perlu
   install paket apa pun.
 - `mcp_server.py` + `common.py` — server MCP stdio kecil supaya
-  Muse di VM ini bisa membaca status grup (`group_status`) dan
-  mencatat pengakuan siap (`ack_ready`).
+  Muse di VM ini bisa membaca status grup (`group_status`),
+  mencatat pengakuan siap (`ack_ready`), dan membaca perintah
+  grup yang masuk (`list_commands`).
 - `install.sh` — pemasang idempotent (aman dijalankan ulang).
+- `selfheal.sh` — pemulihan mandiri: memeriksa kesehatan penjaga
+  dan menghidupkannya lagi bila mati/macet (lihat di bawah).
 - `watcher_ws.example.json` — contoh config.
 - `test_watcher_ws.py` — tes otomatis melawan relay mock lokal.
+- `test_selfheal.sh` — tes self-heal + timer/cron dengan stub.
 - `grup-online-watcher.service` — template unit systemd
   (install.sh menulis versi finalnya sendiri).
 
@@ -64,10 +68,59 @@ Yang dilakukan installer:
 3. Memasang dan menjalankan service `grup-online-watcher`
    (systemd system bila bisa, systemd user bila tidak). Kalau
    systemd tidak tersedia, penjaga dijalankan via `nohup` dan
-   pid-nya disimpan di `watcher.pid` — catatan: cara ini tidak
-   otomatis hidup lagi setelah VM restart, jalankan
-   `./install.sh` lagi.
-4. Menunggu beberapa detik lalu mencetak `data/state.json`.
+   pid-nya disimpan di `watcher.pid`.
+4. Memasang pemulihan tahan lama (self-heal, lihat bagian
+   berikutnya): timer systemd user `grup-online-selfheal`
+   (1 menit setelah boot, lalu tiap 5 menit) di
+   `~/.config/systemd/user/` plus linger best-effort, dan baris
+   cron fallback `@reboot` + `*/5` (dedupe lewat penanda
+   `# grup-online-selfheal`, baris cron lain tidak disentuh).
+5. Menunggu beberapa detik lalu mencetak `data/state.json`.
+
+## Pemulihan mandiri (self-heal)
+
+VM anggota bisa restart, diganti, atau penjaganya mati/macet
+tanpa ada yang tahu — anggota lalu ketinggalan pesan grup.
+`selfheal.sh` menutup celah itu dan dijalankan otomatis oleh
+timer/cron di atas (boleh juga dijalankan manual kapan pun,
+idempotent):
+
+- **Sehat** bila `data/state.json` segar (`updated_at` berumur
+  ≤120 detik) dan proses nohup (bila ada `watcher.pid`) masih
+  hidup. Sehat = tidak menyentuh apa pun, keluar 0.
+- **Tidak sehat** (state basi/hilang, proses mati) = penjaga
+  dihidupkan lagi dari `watcher_ws.json` yang sudah ada, tanpa
+  perlu kode pasangan lagi. Urutan jalurnya: systemd system
+  (bila folder unit bisa ditulis) → systemd user (unit ditulis
+  ke `~/.config/systemd/user/`, yang ikut persisten bersama
+  home saat VM diganti) → `nohup` + pid file.
+- `proxy.env` hanya diperbarui bila environment saat self-heal
+  jalan memang membawa variabel proxy. Dari cron/timer yang
+  environment-nya kosong, `proxy.env` lama dipertahankan —
+  tidak ditimpa kosong.
+- Semua kejadian dicatat bertimestamp di `data/selfheal.log`.
+  Nilai proxy dan kode pasangan tidak pernah dicetak.
+
+## Kotak masuk perintah (outbox inbox)
+
+Selain presence, relay bisa menitipkan perintah grup untuk
+anggota ini. Pada transport `https`, setiap siklus detak
+(setelah POST presence) penjaga mengambil perintah yang
+menunggu (`GET /commands`), menulis yang baru ke
+`data/inbox.jsonl` — satu baris JSON per perintah berisi
+`id`, `text`, `createdAtMs`, `received_at` — lalu meng-ACK
+ke relay (`POST /commands/ack`) supaya outbox relay bersih.
+Perintah yang sama tidak pernah ditulis dua kali (dedupe
+berdasarkan `id`, dicatat di `data/inbox-seen.json` dan
+dipulihkan dari inbox sendiri setelah restart); kalau ACK
+hilang dan relay mengirim ulang, penjaga cukup meng-ACK lagi.
+Kegagalan poll/ACK hanya dicatat di `data/events.log`, tidak
+pernah menghentikan detak presence.
+
+- `data/state.json` memuat `inbox_count` (total perintah yang
+  pernah masuk).
+- Muse di VM ini membaca perintah lewat tool MCP
+  `list_commands` (20 terakhir; bisa minta `limit` lain).
 
 ## Cara verifikasi
 
@@ -83,8 +136,15 @@ Yang dilakukan installer:
   status **Siap** dan "terakhir terlihat" yang segar selama grup
   online. Matikan toggle Grup Online: anggota harus hilang/
   offline; nyalakan lagi: anggota kembali Siap tanpa disentuh.
+- Perintah masuk: `cat data/inbox.jsonl` dan field
+  `inbox_count` di `data/state.json`; lewat MCP, tool
+  `list_commands`.
+- Self-heal: `cat data/selfheal.log` — baris "sehat" tiap
+  pemeriksaan; matikan penjaga lalu tunggu ≤5 menit (atau
+  jalankan `./selfheal.sh` manual): harus ada baris
+  "hidup lagi via ..." dan `state.json` segar lagi.
 - Tes lokal tanpa relay asli: `python3 test_watcher_ws.py`
-  harus mencetak `ALL PASS`.
+  dan `bash test_selfheal.sh` harus mencetak `ALL PASS`.
 
 ## Keamanan
 
@@ -92,8 +152,10 @@ Yang dilakukan installer:
   memegangnya bisa masuk ke ruang presence grup. Jangan commit
   `watcher_ws.json` atau `proxy.env` (sudah masuk `.gitignore`
   folder ini), jangan tempel kodenya di chat/log/screenshot.
-- Relay hanya membawa presence (online/siap/detak). Tidak ada
-  isi chat, cookie, token sesi, atau data akun yang lewat sini.
+- Relay membawa presence (online/siap/detak) dan perintah grup
+  untuk anggota ini. Tidak ada isi chat, cookie, token sesi,
+  atau data akun yang lewat sini. Isi perintah tersimpan lokal
+  di `data/inbox.jsonl` di VM anggota ini saja.
 - Kalau kode bocor: putar (rotate) kode pasangan di panel Grup
   Online, lalu jalankan ulang `./install.sh` dengan kode baru di
   semua VM anggota.
@@ -110,6 +172,12 @@ sudo systemctl daemon-reload
 systemctl --user disable --now grup-online-watcher
 rm ~/.config/systemd/user/grup-online-watcher.service
 systemctl --user daemon-reload
+
+# timer self-heal + cron fallback
+systemctl --user disable --now grup-online-selfheal.timer
+rm ~/.config/systemd/user/grup-online-selfheal.{service,timer}
+systemctl --user daemon-reload
+crontab -l | grep -v '# grup-online-selfheal' | crontab -
 
 # fallback nohup
 kill "$(cat watcher.pid)"

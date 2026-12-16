@@ -10,6 +10,12 @@
 # Opsional: MEMBER_ID, RELAY_URL (bawaan wss://grup.redy.web.id),
 # GROUP_NAME (bawaan "Tim Koding Muse"), TRANSPORT (bawaan https;
 # auto/ws juga bisa). Kode pasangan tidak pernah dicetak ke layar.
+#
+# Setelah penjaga jalan, installer juga memasang pemulihan tahan
+# lama: timer systemd user grup-online-selfheal (1 menit setelah
+# boot, lalu tiap 5 menit) + baris cron fallback (@reboot, */5)
+# yang menjalankan selfheal.sh, supaya penjaga hidup lagi sendiri
+# setelah VM restart/diganti tanpa perlu kode pasangan lagi.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,6 +26,11 @@ RELAY_URL="${RELAY_URL:-wss://grup.redy.web.id}"
 GROUP_NAME="${GROUP_NAME:-Tim Koding Muse}"
 TRANSPORT="${TRANSPORT:-https}"
 PYTHON_BIN="$(command -v python3 || true)"
+# Override untuk tes: folder unit systemd system + lama tunggu
+# verifikasi. systemctl/crontab/loginctl dicari lewat PATH.
+SYSTEM_UNIT_DIR="${WATCHER_SYSTEM_UNIT_DIR:-/etc/systemd/system}"
+VERIFY_SLEEP_SECS="${INSTALL_VERIFY_SLEEP_SECS:-5}"
+case "$VERIFY_SLEEP_SECS" in ''|*[!0-9]*) VERIFY_SLEEP_SECS=5 ;; esac
 
 if [ -z "$PYTHON_BIN" ]; then
   echo "python3 tidak ditemukan; penjaga butuh Python 3 (stdlib saja)." >&2
@@ -113,8 +124,8 @@ EOF
 
 if command -v systemctl >/dev/null 2>&1 \
    && [ "$(ps -p 1 -o comm= 2>/dev/null | tr -d ' ')" = "systemd" ]; then
-  if [ -w /etc/systemd/system ] || [ "$(id -u)" = "0" ]; then
-    write_unit "/etc/systemd/system/$UNIT_NAME" "multi-user.target"
+  if [ -d "$SYSTEM_UNIT_DIR" ] && [ -w "$SYSTEM_UNIT_DIR" ]; then
+    write_unit "$SYSTEM_UNIT_DIR/$UNIT_NAME" "multi-user.target"
     systemctl daemon-reload
     systemctl enable "$UNIT_NAME" >/dev/null
     systemctl restart "$UNIT_NAME"
@@ -147,12 +158,95 @@ if [ -z "$started_via" ]; then
   nohup "$PYTHON_BIN" "$HERE/watcher_ws.py" \
     --config "$HERE/watcher_ws.json" >> "$HERE/watcher.out" 2>&1 &
   echo $! > "$HERE/watcher.pid"
-  started_via="nohup (pid $(cat "$HERE/watcher.pid")); catatan: tidak otomatis hidup lagi setelah VM restart, jalankan ./install.sh lagi"
+  started_via="nohup (pid $(cat "$HERE/watcher.pid")); pemulihan setelah VM restart ditangani timer/cron self-heal di bawah"
 fi
 echo "Penjaga dijalankan via $started_via"
 
+# --- Pemulihan tahan lama: timer systemd user + cron fallback ---
+# Keduanya menjalankan selfheal.sh (cek state.json, hidupkan lagi
+# penjaga dari config yang ada). Unit user tinggal di home, jadi
+# ikut persisten saat VM diganti; cron jadi cadangan bila timer
+# user tidak jalan. Semua best-effort: gagal di sini tidak
+# menggagalkan pemasangan penjaga yang sudah jalan.
+chmod +x "$HERE/selfheal.sh" 2>/dev/null || true
+if [ -n "${HOME:-}" ] && mkdir -p "$HOME/.config/systemd/user" 2>/dev/null; then
+  cat > "$HOME/.config/systemd/user/grup-online-selfheal.service" <<EOF
+[Unit]
+Description=Grup Online - periksa dan hidupkan lagi penjaga anggota $MEMBER_NAME
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=$HERE
+Environment=WATCHER_STATE_DIR=$HERE/data
+EnvironmentFile=-$PROXY_ENV
+ExecStart=/bin/bash $HERE/selfheal.sh
+EOF
+  cat > "$HOME/.config/systemd/user/grup-online-selfheal.timer" <<EOF
+[Unit]
+Description=Grup Online - jadwal self-heal penjaga anggota $MEMBER_NAME
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+Unit=grup-online-selfheal.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  echo "Timer self-heal ditulis: $HOME/.config/systemd/user/grup-online-selfheal.timer"
+  # Symlink enable manual supaya timer tetap aktif setelah VM
+  # diganti walau systemctl --user belum bisa dihubungi sekarang.
+  mkdir -p "$HOME/.config/systemd/user/timers.target.wants" 2>/dev/null || true
+  ln -sf ../grup-online-selfheal.timer \
+    "$HOME/.config/systemd/user/timers.target.wants/grup-online-selfheal.timer" \
+    2>/dev/null || true
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    if systemctl --user enable --now grup-online-selfheal.timer \
+         >/dev/null 2>&1; then
+      echo "Timer self-heal aktif (boot+1mnt, lalu tiap 5mnt)."
+    else
+      echo "Timer self-heal belum bisa diaktifkan sekarang;"
+      echo "unitnya sudah di home dan aktif saat user manager jalan."
+    fi
+  fi
+  # Supaya timer tetap jalan setelah logout (best effort).
+  if command -v loginctl >/dev/null 2>&1; then
+    loginctl enable-linger "$(id -un 2>/dev/null || echo "${USER:-}")" \
+      >/dev/null 2>&1 || true
+  fi
+else
+  echo "HOME tidak bisa ditulis; lewati timer self-heal systemd user."
+fi
+
+if command -v crontab >/dev/null 2>&1; then
+  CRON_MARKER="# grup-online-selfheal"
+  current_cron="$(crontab -l 2>/dev/null || true)"
+  # Buang baris self-heal lama (dedupe + path lama), pertahankan
+  # baris cron lain milik pengguna.
+  filtered_cron="$(printf '%s\n' "$current_cron" \
+    | grep -vF "$CRON_MARKER" || true)"
+  if {
+    if [ -n "$filtered_cron" ]; then
+      printf '%s\n' "$filtered_cron"
+    fi
+    printf '@reboot /bin/bash "%s" >> "%s" 2>&1 %s\n' \
+      "$HERE/selfheal.sh" "$HERE/data/selfheal-cron.log" "$CRON_MARKER"
+    printf '*/5 * * * * /bin/bash "%s" >> "%s" 2>&1 %s\n' \
+      "$HERE/selfheal.sh" "$HERE/data/selfheal-cron.log" "$CRON_MARKER"
+  } | crontab -; then
+    echo "Cron fallback self-heal terpasang (@reboot + tiap 5mnt)."
+  else
+    echo "Cron fallback gagal dipasang (tidak fatal; timer tetap ada)."
+  fi
+else
+  echo "crontab tidak tersedia; lewati cron fallback self-heal."
+fi
+
 # --- Verifikasi awal ---
-sleep 5
+sleep "$VERIFY_SLEEP_SECS"
 echo "--- data/state.json ---"
 if [ -f "$HERE/data/state.json" ]; then
   cat "$HERE/data/state.json"
