@@ -127,7 +127,7 @@ export const EN_TO_ID_PHRASES: Record<string, string> = {
   "Check your system network settings": "Periksa pengaturan jaringan sistem kamu",
   "Checking GitHub for the latest version…": "Memeriksa versi terbaru di GitHub…",
   "Checking…": "Memeriksa…",
-  "Checks are staggered, never all accounts at once.": "Pemeriksaan dilakukan bergiliran, tidak pernah semua akun sekaligus.",
+  "Checks are staggered; every 2 minutes all guarded accounts are refreshed and their chat box clicked in parallel.": "Pemeriksaan bergiliran; tiap 2 menit semua akun yang dijaga di-refresh dan kolom chat-nya diklik bersamaan.",
   "Ciphertext is corrupted": "Teks terenkripsi rusak",
   "Clear": "Kosongkan",
   "Clear all sign-in sessions in this account's isolated container and sign in again?": "Bersihkan semua sesi login di kontainer terisolasi akun ini dan masuk lagi?",
@@ -895,7 +895,7 @@ export const EN_TO_ID_REGEX_RULES: Array<[RegExp, string]> = [
   [/^Every (\d+)s$/, "Setiap $1 dtk"],
   [/^(\d+)s$/, "$1 dtk"],
   [/^(\d+) min$/, "$1 menit"],
-  [/^Staggered checks every (\d+)s · (\d+)\/(\d+) ready$/, "Pemeriksaan bergiliran setiap $1 dtk · $2/$3 siap"],
+  [/^Staggered checks every (\d+)s · parallel refresh\+click every 2 min · (\d+)\/(\d+) ready$/, "Pemeriksaan bergiliran setiap $1 dtk · refresh+klik bersamaan tiap 2 menit · $2/$3 siap"],
   // Grup Online status + command-outbox queued count (main.ts bi() suffix)
   [/^Online — (\d+) member\(s\) ready · (\d+) command\(s\) queued$/, "Online — $1 anggota siap · $2 perintah dalam antrean"],
   [/^Online — waiting for members to report ready\. · (\d+) command\(s\) queued$/, "Online — menunggu anggota melapor siap. · $1 perintah dalam antrean"],

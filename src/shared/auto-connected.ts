@@ -6,6 +6,9 @@ import type {
 
 export const AUTO_CONNECTED_CHECK_INTERVALS = [15, 30, 60] as const;
 export const AUTO_CONNECTED_WAIT_TIMEOUTS = [60, 120, 300] as const;
+/** Parallel patrol cadence: refresh + click the chat box for every guarded
+ * member at once (Redy explicitly does not care about PC load). */
+export const AUTO_CONNECTED_PATROL_INTERVAL_SECS = 120;
 
 export const DEFAULT_AUTO_CONNECTED_SETTINGS: AutoConnectedSettings = {
   enabled: false,
@@ -121,4 +124,10 @@ export function nextStableReadyCount(
   probe: Pick<AutoConnectedAccountState, "status" | "composerEnabled"> | null | undefined
 ): number {
   return isReadyProbe(probe) ? previous + 1 : 0;
+}
+
+/** Patrol skips members detectably Working (never interrupt a turn) and
+ * needs_auth (refreshing would disturb a pending approval / login form). */
+export function shouldPatrolAutoConnected(status: AutoConnectedStateKind): boolean {
+  return status !== "working" && status !== "needs_auth";
 }

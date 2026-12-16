@@ -14,7 +14,7 @@ use crate::group_engine::{
 use crate::models::{
   ensure_builtin_plugins, generate_random_hex, generate_relay_e2ee_key, load_store,
   merge_site_adapters, next_confirmed_auto_connected_status, now_ms, resolve_adapter_for_host,
-  save_store_atomic, AccountBotState,
+  save_store_atomic, should_patrol_auto_connected, AUTO_CONNECTED_PATROL_INTERVAL_SECS, AccountBotState,
   AccountPageError, AutoConnectedAccountState, BackupPayload, CookieSpec,
   DownloadItemRecord, ExternalAgentRecord,
   GroupChatMessage, GroupChatRecord, GroupMemberRole, GroupSharedSkill, ManagerSnapshot, MemberKey,
@@ -1228,6 +1228,81 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
     state
   }
 
+  /// Auto Connected patrol for one member, mirroring Redy's manual wake:
+  /// probe first (skip detectably Working / needs_auth), then refresh the
+  /// page in the background, click the chat box, and probe again so the
+  /// published status is the honest post-patrol state. No message is sent.
+  async fn patrol_auto_connected_account(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    account_id: &str,
+  ) -> AutoConnectedAccountState {
+    let before = self.probe_auto_connected_account(app, account_id).await;
+    if !should_patrol_auto_connected(&before.status) {
+      return before;
+    }
+    let label = match self.ensure_account_view(app, account_id, false).await {
+      Ok(label) => label,
+      Err(_) => return before,
+    };
+    let Some(wv) = app.get_webview(&label) else {
+      return before;
+    };
+    {
+      let mut st = self.inner.lock().await;
+      Self::apply_layout_locked(app, &mut st);
+    }
+    let _ = wv.eval("window.__museSetBgSuspended && window.__museSetBgSuspended(false);");
+    // Never reload away an unsent draft Redy may be typing in this account.
+    let has_draft = Self::eval_json(&wv, "(() => JSON.stringify({ draft: Array.from(document.querySelectorAll('textarea, [contenteditable=\"true\"], [role=\"textbox\"]')).some((el) => ((el.value || el.innerText || '') + '').trim().length > 0) }))();")
+      .await
+      .and_then(|v| v.get("draft").and_then(|x| x.as_bool()))
+      .unwrap_or(false);
+    if has_draft {
+      return before;
+    }
+    // The manual trigger: a real refresh, then a real click on the chat box.
+    let _ = wv.eval("location.reload();");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let _ = Self::eval_json(&wv, muse_scripts::WAKE_GROUP_WEBVIEW_JS).await;
+    let clicked = Self::eval_json(&wv, muse_scripts::AUTO_CONNECTED_PATROL_CLICK_JS)
+      .await
+      .and_then(|v| v.get("clicked").and_then(|x| x.as_bool()))
+      .unwrap_or(false);
+    if !clicked {
+      // Composer not up yet after reload: one retry before giving up.
+      tokio::time::sleep(Duration::from_secs(3)).await;
+      let _ = Self::eval_json(&wv, muse_scripts::AUTO_CONNECTED_PATROL_CLICK_JS).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    self.probe_auto_connected_account(app, account_id).await
+  }
+
+  /// Parallel patrol loop: every 2 minutes refresh + click the chat box for
+  /// ALL guarded members at the same time (Redy explicitly does not care
+  /// about PC load). Settings are re-read every cycle; a cycle never
+  /// overlaps itself, and Working members are skipped inside the patrol.
+  fn spawn_auto_connected_patrol(self: &Arc<Self>, app: &AppHandle) {
+    let mgr = Arc::clone(self);
+    let app_patrol = app.clone();
+    tauri::async_runtime::spawn(async move {
+      loop {
+        tokio::time::sleep(Duration::from_secs(AUTO_CONNECTED_PATROL_INTERVAL_SECS)).await;
+        let settings = mgr.inner.lock().await.store.settings.auto_connected.clone();
+        if !settings.enabled || settings.account_ids.is_empty() {
+          continue;
+        }
+        let patrols = settings.account_ids.iter().map(|id| {
+          let mgr = Arc::clone(&mgr);
+          let app = app_patrol.clone();
+          let id = id.clone();
+          async move { mgr.patrol_auto_connected_account(&app, &id).await }
+        });
+        futures_util::future::join_all(patrols).await;
+      }
+    });
+  }
+
   /// Group dispatch gate: wait until the member is provably ready (two stable
   /// ready probes) before the prompt is sent. While waiting the message is
   /// visibly queued_warming; on timeout it fails for manual retry and is never
@@ -1444,6 +1519,7 @@ async fn record_auto_connected_state(&self, app: &AppHandle, state: AutoConnecte
     });
 
     self.spawn_auto_connected_guard(app);
+    self.spawn_auto_connected_patrol(app);
 
     // Startup 3.5s silent update check + 30-minute background polling
     let mgr_upd = Arc::clone(self);
