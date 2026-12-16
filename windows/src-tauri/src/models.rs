@@ -567,6 +567,16 @@ impl AutoConnectedAccountState {
   }
 }
 
+/// Parallel patrol cadence (seconds): refresh + click the chat box for
+/// every guarded member at once, mirrored in src/shared/auto-connected.ts.
+pub const AUTO_CONNECTED_PATROL_INTERVAL_SECS: u64 = 120;
+
+/// Patrol skips members detectably Working (never interrupt a turn) and
+/// needs_auth (refreshing would disturb a pending approval / login form).
+pub fn should_patrol_auto_connected(status: &str) -> bool {
+  status != "working" && status != "needs_auth"
+}
+
 /// Second guard ("satpam kedua") transition, mirrored in
 /// src/shared/auto-connected.ts. A raw ready read is only confirmed `ready`
 /// with strict proof (network activity <45s, an open stream, or explicit
@@ -1295,6 +1305,16 @@ mod auto_connected_tests {
     assert!(!state.is_ready());
     state.composer_enabled = true;
     assert!(state.is_ready());
+  }
+
+  #[test]
+  fn patrol_runs_every_two_minutes_and_skips_working_or_needs_auth() {
+    assert_eq!(AUTO_CONNECTED_PATROL_INTERVAL_SECS, 120);
+    for status in ["cold", "loading", "warming", "verifying", "ready", "error"] {
+      assert!(should_patrol_auto_connected(status), "{status}");
+    }
+    assert!(!should_patrol_auto_connected("working"));
+    assert!(!should_patrol_auto_connected("needs_auth"));
   }
 
   #[test]

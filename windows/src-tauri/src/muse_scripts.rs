@@ -1185,6 +1185,54 @@ pub const AUTO_CONNECTED_PROBE_JS: &str = r####"  (() => {
     }
   })();"####;
 
+
+/// Auto Connected patrol click: focus + click the chat composer exactly like
+/// Redy does manually after refreshing, to trigger Connected. Never types,
+/// never dispatches Enter/input, never submits — no dummy message is sent.
+pub const AUTO_CONNECTED_PATROL_CLICK_JS: &str = r####"  (() => {
+    try {
+      const isVis = (el) => {
+        if (!el || !el.isConnected) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 80 || r.height < 16) return false;
+        let cur = el;
+        for (let d = 0; cur && cur.nodeType === 1 && d < 8; d++) {
+          try {
+            const st = getComputedStyle(cur);
+            if (st.display === 'none' || st.visibility === 'hidden') return false;
+          } catch (_) {}
+          cur = cur.parentElement;
+        }
+        return true;
+      };
+      const candidates = document.querySelectorAll(
+        'textarea, [contenteditable="true"], [role="textbox"]'
+      );
+      for (const el of candidates) {
+        if (el.disabled || el.readOnly) continue;
+        if (el.getAttribute('aria-disabled') === 'true') continue;
+        if (el.getAttribute('contenteditable') === 'false') continue;
+        const type = (el.getAttribute('type') || '').toLowerCase();
+        if (type === 'hidden' || type === 'password' || type === 'email' || type === 'search') continue;
+        const ph = ((el.getAttribute('placeholder') || el.getAttribute('aria-label') || '') + '').toLowerCase();
+        if (/\b(search|filter)\b|搜索|筛选/.test(ph)) continue;
+        if (!isVis(el)) continue;
+        el.scrollIntoView({ block: 'center' });
+        el.focus();
+        const r = el.getBoundingClientRect();
+        const opts = { bubbles: true, cancelable: true, view: window,
+          clientX: r.left + Math.min(40, r.width / 2), clientY: r.top + r.height / 2 };
+        el.dispatchEvent(new MouseEvent('mousedown', opts));
+        el.dispatchEvent(new MouseEvent('mouseup', opts));
+        el.click();
+        return JSON.stringify({ clicked: true, focused: document.activeElement === el });
+      }
+      return JSON.stringify({ clicked: false, focused: false });
+    } catch (err) {
+      return JSON.stringify({ clicked: false, focused: false, error: String(err && (err.message || err)).slice(0, 120) });
+    }
+  })();"####;
+
 pub const EXPORT_CONVERSATION_JS: &str = r####"  (() => {
     try {
       const nodes = Array.from(document.querySelectorAll('[data-message-author-role], [data-testid*="message" i], article'));
@@ -3888,7 +3936,7 @@ pub const SCAN_SCHEDULED_TASKS_JS: &str = r####"(() => {
 
 #[cfg(test)]
 mod auto_connected_wake_tests {
-  use super::{AUTO_CONNECTED_PROBE_JS, WAKE_GROUP_WEBVIEW_JS};
+  use super::{AUTO_CONNECTED_PATROL_CLICK_JS, AUTO_CONNECTED_PROBE_JS, WAKE_GROUP_WEBVIEW_JS};
 
   #[test]
   fn wake_spoofs_visibility_but_keeps_original_descriptors() {
@@ -3896,6 +3944,17 @@ mod auto_connected_wake_tests {
     assert!(WAKE_GROUP_WEBVIEW_JS.contains("defineProperty(document, 'hidden'"));
     assert!(WAKE_GROUP_WEBVIEW_JS.contains("defineProperty(document, 'visibilityState'"));
     assert!(WAKE_GROUP_WEBVIEW_JS.contains("new Event('online')"));
+  }
+
+  #[test]
+  fn patrol_click_focuses_composer_without_sending_anything() {
+    assert!(AUTO_CONNECTED_PATROL_CLICK_JS.contains("el.focus()"));
+    assert!(AUTO_CONNECTED_PATROL_CLICK_JS.contains("el.click()"));
+    // No typing, no Enter, no submit: a patrol must never send a dummy message.
+    assert!(!AUTO_CONNECTED_PATROL_CLICK_JS.contains("KeyboardEvent"));
+    assert!(!AUTO_CONNECTED_PATROL_CLICK_JS.contains("insertText"));
+    assert!(!AUTO_CONNECTED_PATROL_CLICK_JS.contains(".submit("));
+    assert!(!AUTO_CONNECTED_PATROL_CLICK_JS.contains("el.value ="));
   }
 
   #[test]

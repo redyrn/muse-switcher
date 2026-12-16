@@ -2502,7 +2502,7 @@ function renderSettingsStage(): string {
             <div class="toggle-row">
               <div>
                 <strong>${bi("巡检间隔", "Check interval")}</strong>
-                <small>${bi("错峰巡检，不会同时打扰所有账号。", "Checks are staggered, never all accounts at once.")}</small>
+                <small>${bi("错峰巡检；每 2 分钟并行刷新并点击所有守护账号的聊天框。", "Checks are staggered; every 2 minutes all guarded accounts are refreshed and their chat box clicked in parallel.")}</small>
               </div>
               <select id="set-ac-interval" class="select" style="width:140px">
                 ${[15, 30, 60].map((sec) => `<option value="${sec}" ${ac.checkIntervalSecs === sec ? "selected" : ""}>${bi(`每 ${sec} 秒`, `Every ${sec}s`)}</option>`).join("")}
@@ -3463,7 +3463,7 @@ if (modal.kind === "auto_connected") {
               <div>
                 <strong>${bi("自动保活守护", "Keep-alive guard")}</strong>
                 <small>${ac.enabled
-                  ? bi(`每 ${ac.checkIntervalSecs} 秒错峰巡检 · ${readyCount}/${guarded.length} 已就绪`, `Staggered checks every ${ac.checkIntervalSecs}s · ${readyCount}/${guarded.length} ready`)
+                  ? bi(`每 ${ac.checkIntervalSecs} 秒错峰巡检 · 每 2 分钟并行刷新点击 · ${readyCount}/${guarded.length} 已就绪`, `Staggered checks every ${ac.checkIntervalSecs}s · parallel refresh+click every 2 min · ${readyCount}/${guarded.length} ready`)
                   : bi("开启后巡检所选账号并唤醒 idle / warming up 的成员。", "When on, patrols the selected accounts and wakes idle / warming-up members.")}</small>
               </div>
               <input type="checkbox" class="switch" id="ac-modal-toggle" ${ac.enabled ? "checked" : ""} />

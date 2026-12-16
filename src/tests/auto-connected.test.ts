@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  AUTO_CONNECTED_PATROL_INTERVAL_SECS,
   autoConnectedDotState,
   canManualCheckAutoConnected,
   DEFAULT_AUTO_CONNECTED_SETTINGS,
@@ -8,6 +9,7 @@ import {
   nextConfirmedAutoConnectedStatus,
   nextStableReadyCount,
   normalizeAutoConnectedSettings,
+  shouldPatrolAutoConnected,
 } from "../shared/auto-connected";
 import type { AutoConnectedAccountState } from "../shared/types";
 
@@ -108,6 +110,15 @@ describe("Auto Connected status classification", () => {
     // Clear non-ready reads pass through and reset failures.
     r = nextConfirmedAutoConnectedStatus("verifying", "warming", noProof, 1);
     assert.deepEqual(r, { status: "warming", strictFails: 0 });
+  });
+
+  it("patrol refreshes every 2 minutes and skips working or needs-auth members", () => {
+    assert.equal(AUTO_CONNECTED_PATROL_INTERVAL_SECS, 120);
+    for (const status of ["cold", "loading", "warming", "verifying", "ready", "error"] as const) {
+      assert.equal(shouldPatrolAutoConnected(status), true, status);
+    }
+    assert.equal(shouldPatrolAutoConnected("working"), false);
+    assert.equal(shouldPatrolAutoConnected("needs_auth"), false);
   });
 
   it("readiness needs a usable composer and two stable probes", () => {
