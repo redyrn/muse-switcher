@@ -20,7 +20,7 @@ function state(
 }
 
 describe("Auto Connected settings", () => {
-  it("defaults to disabled with 30s checks and a 120s wait", () => {
+  it("defaults to disabled with 15s checks and a 300s wait", () => {
     assert.deepEqual(normalizeAutoConnectedSettings(undefined), DEFAULT_AUTO_CONNECTED_SETTINGS);
     assert.equal(DEFAULT_AUTO_CONNECTED_SETTINGS.enabled, false);
   });
@@ -33,8 +33,8 @@ describe("Auto Connected settings", () => {
     assert.deepEqual(normalized, {
       enabled: true,
       accountIds: ["a", "b"],
-      checkIntervalSecs: 30,
-      waitTimeoutSecs: 120,
+      checkIntervalSecs: 15,
+      waitTimeoutSecs: 300,
     });
     assert.equal(
       normalizeAutoConnectedSettings({ checkIntervalSecs: 15, waitTimeoutSecs: 300 }).checkIntervalSecs,

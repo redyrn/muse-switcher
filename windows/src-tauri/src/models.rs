@@ -496,10 +496,10 @@ pub struct AutoConnectedSettings {
 }
 
 fn default_auto_connected_interval() -> i32 {
-  30
+  15
 }
 fn default_auto_connected_wait() -> i32 {
-  120
+  300
 }
 
 impl Default for AutoConnectedSettings {
@@ -623,7 +623,7 @@ pub struct AppSettings {
   pub isolate_same_proxy_keep_alive: bool,
   #[serde(default = "default_warm_limit")]
   pub same_proxy_warm_limit: i32,
-  #[serde(default = "default_true")]
+  #[serde(default)]
   pub pause_background_connections: bool,
   #[serde(default = "default_true")]
   pub desktop_notifications: bool,
@@ -653,7 +653,7 @@ fn default_shortcut() -> String {
   "CommandOrControl+Shift+M".to_string()
 }
 fn default_warm_limit() -> i32 {
-  2
+  8
 }
 fn default_sync_mins() -> i32 {
   15
@@ -668,8 +668,8 @@ impl Default for AppSettings {
       global_shortcut: default_shortcut(),
       auto_approve: false,
       isolate_same_proxy_keep_alive: false,
-      same_proxy_warm_limit: 2,
-      pause_background_connections: true,
+      same_proxy_warm_limit: 8,
+      pause_background_connections: false,
       desktop_notifications: true,
       silent_sync_interval_mins: 15,
       skills_watch_dir: String::new(),

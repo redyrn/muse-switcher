@@ -10,8 +10,8 @@ export const AUTO_CONNECTED_WAIT_TIMEOUTS = [60, 120, 300] as const;
 export const DEFAULT_AUTO_CONNECTED_SETTINGS: AutoConnectedSettings = {
   enabled: false,
   accountIds: [],
-  checkIntervalSecs: 30,
-  waitTimeoutSecs: 120,
+  checkIntervalSecs: 15,
+  waitTimeoutSecs: 300,
 };
 
 function pickChoice(value: unknown, choices: readonly number[], fallback: number): number {
